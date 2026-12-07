@@ -1,0 +1,13 @@
+; Lines in stored order (sorted by order, line), re-sorted by qty; ties keep stored order.
+LOAD   lo, lines.l_order
+LOAD   ln, lines.l_no
+LOAD   lq, lines.l_qty
+SORT   s, lo ASC NF, ln ASC NF
+GATHER a, lo, s
+GATHER b, ln, s
+GATHER c, lq, s
+SORT   t, c DESC NL
+GATHER a2, a, t
+GATHER b2, b, t
+GATHER c2, c, t
+OUT    a2, b2, c2

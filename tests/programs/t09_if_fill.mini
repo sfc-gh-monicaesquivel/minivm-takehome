@@ -1,0 +1,19 @@
+; Payment flags: card or not, filled constant, amount bucket; first 4 by amount desc.
+LOAD   id, payments.y_id
+LOAD   mt, payments.y_method
+LOAD   am, payments.y_amt
+FILL   one, 1, id
+EQ     isc, mt, 'card'
+IF     fl, isc, 'CARD', 'OTHER'
+GE     big, am, 100
+IF     bk, big, one, 0
+SORT   p, am DESC NL, id ASC NF
+GATHER a, id, p
+GATHER b, fl, p
+GATHER c, bk, p
+GATHER d, am, p
+SLICE  a4, a, 4
+SLICE  b4, b, 4
+SLICE  c4, c, 4
+SLICE  d4, d, 4
+OUT    a4, b4, c4, d4

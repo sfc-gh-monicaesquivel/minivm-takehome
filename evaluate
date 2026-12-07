@@ -1,3 +1,4 @@
 #!/bin/sh
 # ./evaluate OPTIMIZER  ->  exit 0 if no defects found, non-zero otherwise
-exit 0
+here=$(cd "$(dirname "$0")" && pwd)
+PYTHONPATH="$here/src${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m minivm.evaluator "$@"

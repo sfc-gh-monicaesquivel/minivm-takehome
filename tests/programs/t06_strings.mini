@@ -1,0 +1,14 @@
+; Product labels: trimmed, upper, first 5 chars, middle, length, concatenation.
+LOAD    id, products.p_id
+LOAD    nm, products.p_name
+TRIM    t, nm
+RTRIM   r, nm
+UPPER   u, t
+LEFT    l, u, 5
+SUBSTR  s, nm, 2, 3
+LEN     n, nm
+CAT     c, l, '-'
+CAT     c2, c, s
+NULLIF  z, t, 'Tent 2'
+NULLIFE e, r
+OUT     id, u, l, s, n, c2, z, e

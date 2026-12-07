@@ -1,0 +1,19 @@
+; Orders placed in 2024 on a weekday, with days since 2024-01-01 and a due date.
+LOAD     id, orders.o_id
+LOAD     d, orders.o_date
+YEAR     y, d
+MONTH    mo, d
+DAY      dd, d
+DOW      w, d
+DATEADD  due, d, 30
+DATEDIFF age, d, #2024-01-01#
+EQ       m1, y, 2024
+LE       m2, w, 5
+AND      m, m1, m2
+IDX      i, m
+GATHER   a, id, i
+GATHER   b, due, i
+GATHER   c, age, i
+GATHER   e, mo, i
+GATHER   f, dd, i
+OUT      a, b, c, e, f

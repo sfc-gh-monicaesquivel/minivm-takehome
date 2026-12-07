@@ -1,0 +1,23 @@
+; Per line: extended price, discounted, per-unit, integer qty math.
+LOAD   o, lines.l_order
+LOAD   q, lines.l_qty
+LOAD   pr, lines.l_price
+LOAD   ds, lines.l_disc
+MUL    ext, q, pr
+SUB    one, 1, ds
+MUL    net, ext, one
+DIV    unit, net, q
+IDIV   half, q, 2
+MOD    odd, q, 2
+NEG    nq, q
+TRUNC  tn, net
+WRAP   w, q
+ADD    s, half, odd
+GT     m, net, 100
+IDX    i, m
+GATHER a, o, i
+GATHER b, net, i
+GATHER c, unit, i
+GATHER d, s, i
+GATHER e, tn, i
+OUT    a, b, c, d, e

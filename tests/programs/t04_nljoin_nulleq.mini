@@ -1,0 +1,10 @@
+; Customers paired with suppliers in the same region, NULL regions pair too.
+LOAD   cr, customers.c_region
+LOAD   cn, customers.c_name
+LOAD   sr, suppliers.s_region
+LOAD   sn, suppliers.s_name
+NLJOIN li, ri, cr, sr, NULLEQ
+GATHER a, cn, li
+GATHER b, sn, ri
+GATHER c, cr, li
+OUT    a, b, c

@@ -1,0 +1,22 @@
+; Orders per status: count, non-null notes, total/min/max amount, by count desc then status.
+LOAD    st, orders.o_status
+LOAD    amt, orders.o_amt
+LOAD    note, orders.o_note
+LOAD    dt, orders.o_date
+YEAR    yr, dt                 ; unused
+GROUP   g, st
+GFIRST  f, g
+GATHER  key, st, f
+GCOUNT  n, g
+GCOUNTV nn, g, note
+GSUM    tot, g, amt
+GMIN    lo, g, amt
+GMAX    hi, g, amt
+SORT    p, n DESC NL, key ASC NF
+GATHER  k2, key, p
+GATHER  n2, n, p
+GATHER  nn2, nn, p
+GATHER  t2, tot, p
+GATHER  l2, lo, p
+GATHER  h2, hi, p
+OUT     k2, n2, nn2, t2, l2, h2

@@ -1,0 +1,31 @@
+; Lines of products priced over 50 with their product name, by order and line (late filter).
+LOAD   lo, lines.l_order
+LOAD   ln, lines.l_no
+LOAD   lp, lines.l_prod
+LOAD   lq, lines.l_qty
+LOAD   pid, products.p_id
+LOAD   pn, products.p_name
+LOAD   pp, products.p_price
+SORT   s, lo ASC NF, ln ASC NF
+GATHER lo2, lo, s
+GATHER ln2, ln, s
+GATHER lp2, lp, s
+GATHER lq2, lq, s
+HJOIN  li, ri, lp2, pid
+GATHER a, lo2, li
+GATHER b, ln2, li
+GATHER c, lq2, li
+GATHER d, pn, ri
+GATHER e, pp, ri
+GT     m, e, 50
+IDX    i, m
+GATHER a2, a, i
+GATHER b2, b, i
+GATHER d2, d, i
+GATHER c2, c, i
+GE     chk, c2, 1          ; always true: l_qty is not null and checked >= 1
+IDX    j, chk
+GATHER a3, a2, j
+GATHER b3, b2, j
+GATHER d3, d2, j
+OUT    a3, b3, d3

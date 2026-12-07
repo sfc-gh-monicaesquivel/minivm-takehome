@@ -1,0 +1,9 @@
+; Is each order's status 'open' (NULL-safe), and its plain EQ, per order.
+LOAD   id, orders.o_id
+LOAD   st, orders.o_status
+IS     a, st, 'open'
+EQ     b, st, 'open'
+ISNULL c, st
+NOT    d, b
+OR     e, b, c
+OUT    id, a, b, c, d, e

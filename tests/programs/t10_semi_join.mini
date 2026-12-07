@@ -1,0 +1,17 @@
+; Products that appear on at least one line (count of lines per product), by product id.
+LOAD   pid, products.p_id
+LOAD   pn, products.p_name
+LOAD   lp, lines.l_prod
+HJOIN  li, ri, lp, pid
+GATHER k, pid, ri
+GROUP  g, k
+GFIRST f, g
+GATHER key, k, f
+GCOUNT n, g
+GATHER kn, pn, ri
+GATHER name, kn, f
+SORT   p, key ASC NF
+GATHER a, key, p
+GATHER b, name, p
+GATHER c, n, p
+OUT    a, b, c

@@ -1,0 +1,17 @@
+; Top 2 categories by number of products, ties by category id.
+LOAD   pc, products.p_cat
+LOAD   kid, categories.k_id
+LOAD   kn, categories.k_name
+GROUP  g, pc
+GFIRST f, g
+GATHER key, pc, f
+GCOUNT n, g
+HJOIN  li, ri, key, kid
+GATHER k2, key, li
+GATHER n2, n, li
+GATHER nm, kn, ri
+TOPK   p, 2, n2 DESC NL, k2 ASC NF
+GATHER a, k2, p
+GATHER b, nm, p
+GATHER c, n2, p
+OUT    a, b, c

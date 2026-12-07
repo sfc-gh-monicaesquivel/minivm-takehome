@@ -1,0 +1,10 @@
+; Top 3 customers by credit (highest first, NULLs last), ties by name.
+LOAD   id, customers.c_id
+LOAD   name, customers.c_name
+LOAD   credit, customers.c_credit
+LOAD   since, customers.c_since
+TOPK   p, 3, credit DESC NL, name ASC NF
+GATHER a, id, p
+GATHER b, name, p
+GATHER c, credit, p
+OUT    a, b, c
