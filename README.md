@@ -10,8 +10,8 @@ program so it costs fewer cycles while returning the same results, and
 - `evaluate`: finds defects in any optimizer (see below)
 - `src/minivm/`: parser (`ir.py`), schema loader, order analysis (`order.py`), result comparer
   (`compare.py`), data generator (`datagen.py`), evaluator driver (`evaluator.py`)
-- `tests/`: unit tests, extra corpus programs (`tests/programs/`), broken optimizers (`tests/mutants/`)
-- `scripts/mutants.sh`: checks that `./evaluate` catches every broken optimizer
+- `tests/`: unit tests, extra corpus programs (`tests/programs/`), one script per mutant/control (`tests/mutants/NAME.py`, reads a program from a file or stdin)
+- `scripts/mutants.sh`: runner; loops over `tests/mutants/*.py` and reports which checks passed
 - `notes/WORKLOG.md`: running log of decisions and progress
 - `notes/AI_USAGE.md`: AI models used and rough token/spend
 - `ai-sessions/`: raw, unedited AI session files
@@ -28,5 +28,7 @@ provided builds in `bin/`.
 ./evaluate ./optimize            # exit 0 = no defects found, 1 = defects (details on stderr)
 ./evaluate ./optimize -v --keep-going --seeds 50 --budget 110
 python3 -m unittest discover tests
-sh scripts/mutants.sh            # every mutant must be caught
+sh scripts/mutants.sh            # PASS/FAIL per mutant (must be caught) and control (must not be)
+sh scripts/mutants.sh drop_sort  # just one
+python3 tests/mutants/drop_sort.py < examples/programs/q0007.mini   # see a mutation
 ```

@@ -76,3 +76,20 @@ Known limits / next
   `name.schema.json` / `name.data.json` next to them.
 - Python data generation limits parallelism (about 1.5 cores); fine within budget.
 - Next: optimizer passes (PLAN section D), starting with dead-code elimination.
+
+## 2026-12-07: Session 1 (evaluator gap closing; NOT committed, awaiting review)
+- User asked: do not commit until reviewed and tested; explain the mutants (plan B6).
+- Drew the evaluator decision flow (24 scenarios) and listed which ones the mutants covered: 15/24 covered.
+- Added 7 mutants: hang, div_zero_on_some_rows, dedupe, num_drift, upper_strings, stats_overfit,
+  drop_nullable_check. Added 2 controls (correct rewrites that must pass): num_within_tol, rescale_num.
+- Added corpus programs t13_div_error (skip path), t14_stats_trap, t15_check_nullable.
+- mutants.sh now also requires controls to pass and the identity run to skip >= 1 pair.
+- Bug found while testing the mutants: the operand regex in mutate.py ran across line breaks (`[^;]*`),
+  so the type tracker saw nothing and 5 mutants were no-ops; fixed to `[^;\n]*`.
+- Result: identity ok (4,029 runs, 19 skipped, 0 defects, 49 s); controls ok; 22/22 mutants caught;
+  20 unit tests pass.
+- docs/PLAN.md B1, B6, G4 updated with the scenario -> mutant table.
+- Restructured the mutants at the user's request: one short script per mutant/control in
+  `tests/mutants/NAME.py` (shared helpers in `_common.py`; `mutate.py` removed). Each reads a program
+  from a file or stdin and prints the mutated version. `scripts/mutants.sh` loops over them and prints
+  PASS/FAIL per script plus a total. Run: 25 passed, 0 failed (about 4 min). Not committed.

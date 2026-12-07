@@ -1,0 +1,9 @@
+; Suppliers rated at least 1 (check says 1..5, but s_rating is nullable).
+LOAD   id, suppliers.s_id
+LOAD   nm, suppliers.s_name
+LOAD   rt, suppliers.s_rating
+GE     m, rt, 1
+IDX    i, m
+GATHER a, id, i
+GATHER b, nm, i
+OUT    a, b

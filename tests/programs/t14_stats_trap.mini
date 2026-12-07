@@ -1,0 +1,10 @@
+; Orders over 20.00 by customer (true for every order in the example data, but not guaranteed).
+LOAD   id, orders.o_id
+LOAD   cu, orders.o_cust
+LOAD   amt, orders.o_amt
+GT     m, amt, 20.00
+IDX    i, m
+GATHER a, id, i
+GATHER b, cu, i
+GATHER c, amt, i
+OUT    a, b, c

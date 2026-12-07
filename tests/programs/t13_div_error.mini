@@ -1,0 +1,10 @@
+; Average amount per item for each order (errors when o_qty is 0: exercises the skip path).
+LOAD   id, orders.o_id
+LOAD   amt, orders.o_amt
+LOAD   qty, orders.o_qty
+DIV    per, amt, qty
+GT     m, per, 100
+IDX    i, m
+GATHER a, id, i
+GATHER b, per, i
+OUT    a, b

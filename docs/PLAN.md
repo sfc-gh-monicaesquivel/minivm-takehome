@@ -17,7 +17,7 @@ and no optimization pass is enabled until it passes the evaluator.
 | G1. Unit tests | `python3 -m unittest discover tests` | all pass |
 | G2. Example check | `scripts/bench.sh` | every example's rows match `examples/expected/`, and optimized cycles ≤ original |
 | G3. Evaluator on own optimizer | `./evaluate ./optimize` | exit 0, in ≤ 120 s |
-| G4. Mutants caught | `scripts/mutants.sh` | `./evaluate` exits non-zero for every mutant in `tests/mutants/` |
+| G4. Mutants caught | `sh scripts/mutants.sh` | every mutant caught; identity and controls not flagged; skip path exercised |
 | G5. Time limit | `scripts/bench.sh` | `./optimize` ≤ 1 s for every program, including a 20,000-instruction stress program |
 | G6. Repo hygiene | `git ls-files \| xargs file \| grep -v text` | no binaries in the repo; work log and AI-usage notes updated in the same commit |
 
@@ -36,7 +36,7 @@ src/minivm/evaluator.py       generator, runner, comparer
 src/minivm/datagen.py         data generation that satisfies the constraints
 tests/                        unittest suites
 tests/programs/               extra hand-written programs
-tests/mutants/                deliberately broken optimizers
+tests/mutants/NAME.py         one script per broken optimizer (mutant) or correct rewrite (control)
 scripts/bench.sh, scripts/mutants.sh
 docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
 ```
@@ -117,6 +117,9 @@ docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
   `tests/programs/*.mini`. Hand-written programs target each opcode family:
   joins, grouping, sort and top-k, strings, dates, NULL logic.
 - **DoD:** at least 20 programs, and every opcode appears in at least one.
+  Also includes targeted programs: `t13_div_error` (the original errors on some
+  data), `t14_stats_trap` (a filter true on the example data only),
+  `t15_check_nullable` (a check-constrained but nullable column).
 - **Validation:** a script that reports opcode coverage; every corpus program
   runs without error on `examples/data.json`.
 
@@ -181,22 +184,54 @@ docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
   - `./evaluate cat` (the identity optimizer, through a small wrapper) exits 0.
 
 #### B6. Mutant self-test
-- **Deliverable:** `tests/mutants/` and `scripts/mutants.sh`. Each mutant is a
-  broken optimizer:
-  - `drop_filter`: removes one `IDX` and its `GATHER`s;
-  - `drop_sort`: removes a `SORT`;
-  - `gt_to_ge`: changes `GT` to `GE`;
-  - `drop_nvl`: removes an `NVL`;
-  - `swap_join`: swaps the two `HJOIN` inputs;
-  - `off_by_one_slice`: shifts a `SLICE` by one;
-  - `inject_error`: makes the program error;
-  - `garbage`: prints an invalid program;
-  - `slow`: sleeps 2 s;
-  - `empty_out`: outputs an empty column.
-- **DoD:** `./evaluate` exits non-zero for **every** mutant and exits 0 for
-  the identity optimizer.
-- **Validation:** `scripts/mutants.sh` prints a pass/fail table and exits
-  non-zero if any mutant survives. This is gate G4.
+- **Deliverable:** one short script per mutant or control in `tests/mutants/NAME.py`
+  (shared helpers in `tests/mutants/_common.py`), plus the runner `scripts/mutants.sh`.
+  Each script reads a program from a file or stdin and prints the mutated version:
+  `python3 tests/mutants/NAME.py [program.mini|-] [schema.json]`. Called with a
+  program and a schema, it has the same interface as `./optimize`.
+  Controls are marked by a docstring that starts with `CONTROL`.
+  A **mutant** is a deliberately broken optimizer with the same interface as
+  `./optimize`; a **control** is a deliberately *correct* but unusual rewrite.
+  Together they test the evaluator: mutants must be caught (no blind spots)
+  and controls must pass (no false alarms).
+- **Scenarios and the mutant or control that covers each** (numbers match the
+  evaluator flow diagram):
+
+| # | Scenario | Covered by | Expected |
+|---|---|---|---|
+| 1 | Optimizer crashes | `crash` | caught |
+| 2 | Optimizer slower than 1 s | `slow` (sleeps 2 s) | caught |
+| 3 | Optimizer hangs | `hang` (sleeps 60 s; killed at 3 s) | caught |
+| 4 | Optimizer prints nothing | `empty` | caught |
+| 5 | Output is not a program | `garbage` | caught |
+| 6 | Optimized program always errors | `inject_error` | caught |
+| 7 | Optimized program errors only on some data | `div_zero_on_some_rows` (adds `DIV 1, o_qty`) | caught on generated data |
+| 8 | Original errors on some data → skip | corpus `t13_div_error.mini` + `mutants.sh` requires skipped > 0 | skip path runs |
+| 9 | Wrong number of columns | `drop_output_column` | caught |
+| 10 | Order dropped | `drop_sort` | caught |
+| 11 | Wrong NULL placement | `nulls_first` | caught |
+| 12 | Same rows, wrong sequence | `swap_join` | caught |
+| 13 | Tied rows reordered | unit tests `test_ties_may_permute`, `test_stable_resort_*` | not flagged |
+| 14 | Wrong rows at a TOPK/SLICE cut | `topk_off_by_one` + unit test `test_topk_ties_at_cut` | caught |
+| 15 | Filter dropped | `drop_filter`, `drop_last_filter` | caught |
+| 16 | Comparison boundary changed | `gt_to_ge` | caught |
+| 17 | Duplicate count changed | `dedupe` (DISTINCT over the output) | caught |
+| 18 | NULL semantics changed | `drop_nvl`, `is_to_eq` | caught |
+| 19 | Numeric error beyond 1e-6 | `num_drift` (× 1.00001) | caught |
+| 20 | Numeric error within 1e-6 / different NUM scale | controls `num_within_tol` (× 1.0000001), `rescale_num` (+ 0.000) | not flagged |
+| 21 | String case changed | `upper_strings` | caught |
+| 22 | Rewrite that's only right on the example data (uses stats) | `stats_overfit` + corpus `t14_stats_trap.mini` | caught on generated data |
+| 23 | Filter removed using `check` though the column is nullable | `drop_nullable_check` + corpus `t15_check_nullable.mini` | caught on NULL data |
+| 24 | Correct optimizer not flagged | identity (`cat`) | not flagged |
+
+- **DoD:** `./evaluate` exits non-zero for **every** mutant, exits 0 for the
+  identity optimizer and for every control, and the identity run skips at
+  least one (program, dataset) pair because the original errored.
+- **Validation:** `sh scripts/mutants.sh [NAME ...]` loops over the scripts and prints a PASS/FAIL line per mutant
+  and control and exits non-zero on any survivor, false positive, or unused
+  skip path. This is gate G4.
+- **Status:** done. 22/22 mutants caught, 2/2 controls and identity pass,
+  19 skips: 25/25 checks pass (about 4 minutes for the whole suite).
 
 ### C. Benchmark tooling
 
