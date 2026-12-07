@@ -12,10 +12,13 @@ def out_of_time():
     return DEADLINE[0] is not None and time.monotonic() > DEADLINE[0]
 
 
-from . import cse, dce, gather_fold, sink  # noqa: E402
+from . import constraints, cse, dce, filter_sort, gather_fold, sink  # noqa: E402
 
 PIPELINE = [
     ("cse", cse.run),
+    ("constraints", constraints.run),
+    ("dce0", dce.run),
+    ("filter_sort", filter_sort.run),
     ("gather_fold", gather_fold.run),
     ("dce", dce.run),
     ("sink", sink.run),

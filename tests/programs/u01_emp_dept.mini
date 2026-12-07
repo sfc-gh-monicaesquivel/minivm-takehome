@@ -1,0 +1,32 @@
+; Unseen schema (dept/emp, not the example tables): employees paid over 90 in a named dept, upper-cased label, by id. GE pay, 0 is implied by check + not_null.
+LOAD   id, emp.e_id
+LOAD   dp, emp.e_dept
+LOAD   nm, emp.e_name
+LOAD   pay, emp.e_pay
+LOAD   st, emp.e_start
+SORT   p, id ASC NF
+GATHER id1, id, p
+GATHER dp1, dp, p
+GATHER nm1, nm, p
+GATHER pay1, pay, p
+GATHER st1, st, p
+NVL    n2, nm1, '?'
+TRIM   n3, n2
+UPPER  lab, n3
+YEAR   yr, st1
+GE     ok, pay1, 0
+LOAD   did, dept.d_id
+LOAD   dn, dept.d_name
+HJOIN  li, ri, dp1, did
+GATHER a, id1, li
+GATHER b, lab, li
+GATHER c, pay1, li
+GATHER e, dn, ri
+GATHER f, ok, li
+GT     m, c, 90
+AND    m2, m, f
+IDX    i, m2
+GATHER a2, a, i
+GATHER b2, b, i
+GATHER e2, e, i
+OUT    a2, b2, e2

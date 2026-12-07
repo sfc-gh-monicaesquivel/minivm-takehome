@@ -177,3 +177,30 @@ the rest of this session's commands ran in background shells.
   Observation: on the example data, run time is ~6-7 ms for both versions (process start-up dominates;
   tables are <= 86 rows), so cycles are the meaningful measure; the time columns show nothing got slower.
   Kept output lines that scripts and tests parse ("checked ... skipped N", "tiers run:", "DEFECT").
+
+## 2026-12-07: Session 1 (optimizer D5 + D6; NOT committed, awaiting review)
+- Profiled the optimized programs: q0001's top cost was a SORT of `lines` by (l_order, l_no), which the
+  schema's `sorted` constraint says is already the stored order; q0007 sorts every order before filtering
+  to July 2023.
+- New `facts.py`: value origin (stored column the values come from; kept by GATHER/SLICE) and row space
+  (same length on any data). Facts, not stats, so correctness can depend on them.
+- D5 `constraints.py`: R1 sort matching `sorted` -> IOTA; R2 GATHER through IOTA of the same length -> the
+  column; R3 check + not_null make a comparison always true -> IDX becomes IOTA, AND drops it;
+  R4 NVL on not_null -> the column. Must-not tests: nullable column with the same check, bounds that
+  don't imply the comparison, other sort keys/direction, no `sorted` constraint, non-direct key.
+  Bench: 1.19x -> 1.26x; q0001 4.15x, t08 2.15x, t12 1.70x.
+- D6 `filter_sort.py`: stable sort then filter == filter then stable sort. Found on review before testing:
+  the rewrite needs every column to have the sort keys' length on any data, or the new GATHER could go out
+  of range (a new error); added the row-space check and a test for it. Bench: q0007 3.92x, geo-mean 1.28x.
+- Evaluator after D5: 0 defects (4,029 runs, 51 s). Full evaluator, unit tests and mutants after D6 below.
+- After D6: ./evaluate ./optimize 0 defects (4,029 runs, 72 s under load), all unit tests pass (69),
+  mutant suite 25/25. 20,000-instruction stress programs still under the 1 s limit (see below).
+  Stress timings: all-live 20k chain 0.52 s, mostly-dead 20k program 0.26 s.
+- Requirements check against minivm-onepager.pdf (20 items): 15 met, 4 partly (speed-up below the 1.5x
+  target, evidence on unseen data limited to one schema, D5/D6 uncommitted, token numbers estimated),
+  1 missing (raw AI session files: must be exported by the user). Fresh clone of the pushed repo ran
+  ./optimize and ./evaluate as is: 0 defects, 64 s, no binaries tracked.
+- Added tests/programs/u01_emp_dept.{mini,schema.json,data.json}: a program on a schema the optimizer had
+  never seen (dept/emp with key, not_null, refs, check, sorted). Optimizer 1.52x; evaluator 0 defects over
+  176 generated datasets for that schema. scripts/bench.py now uses per-program schema/data files like
+  ./evaluate. Corpus: 24 programs; bench geo-mean 1.29x; ./evaluate 0 defects over 4,205 runs (55 s).

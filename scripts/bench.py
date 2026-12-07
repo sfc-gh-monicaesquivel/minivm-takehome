@@ -2,6 +2,9 @@
 
     python3 scripts/bench.py [OPTIMIZER] [--programs DIR ...]
 
+A program may bring its own tables: NAME.schema.json and NAME.data.json next
+to NAME.mini are used instead of the example schema and data (as in ./evaluate).
+
 Prints the same per-program table as ./evaluate (src/minivm/report.py):
 program, test, runs, original and optimized cycles, original and optimized
 execution time, cycles factor and optimizer time. The test column is PASS only
@@ -43,11 +46,14 @@ def main():
     rows_out, failures = [], 0
     for path in progs:
         name = os.path.basename(path)[:-5]
+        base = path[:-5]
+        schema = base + ".schema.json" if os.path.exists(base + ".schema.json") else args.schema
+        data = base + ".data.json" if os.path.exists(base + ".data.json") else args.data
         row = report.Row(name)
         rows_out.append(row)
         text = Path(path).read_text()
         t0 = time.monotonic()
-        r = subprocess.run([args.optimizer, path, args.schema], capture_output=True, text=True)
+        r = subprocess.run([args.optimizer, path, schema], capture_output=True, text=True)
         secs = time.monotonic() - t0
         row.optimizer_ms = secs * 1000
         opt_text = r.stdout
@@ -59,9 +65,9 @@ def main():
         inst_path = os.path.join(tmp, name + ".inst.mini")
         with open(inst_path, "w") as f:
             f.write(info.program)
-        orig, _ = run_minivm(path, args.data)
-        inst, _ = run_minivm(inst_path, args.data)
-        opt, err = run_minivm(opt_path, args.data) if struct else (None, "invalid")
+        orig, _ = run_minivm(path, data)
+        inst, _ = run_minivm(inst_path, data)
+        opt, err = run_minivm(opt_path, data) if struct else (None, "invalid")
         if orig is None:
             row.status, row.detail, row.skips = "PASS", "original errors; anything goes", 1
             continue
@@ -78,9 +84,9 @@ def main():
             row.fail(", ".join(failed) + ("" if opt else f": {err[:60]}"))
         else:
             row.status = "PASS"
-        row.orig_ms = report.time_minivm(vm, path, args.data)
+        row.orig_ms = report.time_minivm(vm, path, data)
         if opt is not None:
-            row.opt_ms = report.time_minivm(vm, opt_path, args.data)
+            row.opt_ms = report.time_minivm(vm, opt_path, data)
     print(report.render(rows_out, title="bench: results per program (example data)"))
     return 1 if failures else 0
 

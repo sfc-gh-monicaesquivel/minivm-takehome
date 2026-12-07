@@ -119,7 +119,9 @@ docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
 - **DoD:** at least 20 programs, and every opcode appears in at least one.
   Also includes targeted programs: `t13_div_error` (the original errors on some
   data), `t14_stats_trap` (a filter true on the example data only),
-  `t15_check_nullable` (a check-constrained but nullable column).
+  `t15_check_nullable` (a check-constrained but nullable column), and
+  `u01_emp_dept` (a schema other than the example's, with its own
+  `.schema.json` and `.data.json` next to it).
 - **Validation:** a script that reports opcode coverage; every corpus program
   runs without error on `examples/data.json`.
 
@@ -357,33 +359,46 @@ every pass below only evaluates operations on rows the original also evaluated.
   spend half their cycles on string formatting of every row before a filter.
   D3 + D4 together give the "materialize late" effect for these programs.
 
-#### D5. Constraint-based simplification
-- **Deliverable:** `passes/constraints.py`.
-- **DoD:**
-  - drops a predicate that the `check` bounds make always true, keeping NULL
-    handling unchanged (only when `not_null` holds, or the predicate is false
-    or NULL on NULL anyway);
-  - drops `NVL`/`ISNULL` on `not_null` columns;
-  - drops a `SORT` that matches a `sorted` constraint and is applied directly
-    to the stored row order.
-- **Validation:**
-  - unit tests for each rule, plus a test that a **nullable** column with the
-    same check **keeps** its filter;
-  - the evaluator's `boundary` and `nulls` profiles must pass;
-  - q0001 drops `GE r76, r65, 1` only if the schema justifies it.
+#### D5. Constraint-based simplification (done)
+- **Deliverable:** `passes/constraints.py`, using `facts.py`: each register's
+  **value origin** (the stored column its values come from; kept by `GATHER`
+  and `SLICE`) and **row space** (registers guaranteed to have the same length
+  on any data). These are facts from the constraints, not stats, so
+  correctness decisions can use them.
+- **Rules:**
+  - R1 a `SORT` whose keys are direct loads of a prefix of the table's
+    `sorted` columns, all `ASC`, with `NF` or a `not_null` column, becomes
+    `IOTA`: the identity permutation;
+  - R2 `GATHER x, IOTA(s)` with `x` the same length as `s` is `x`;
+  - R3 a comparison that the column's `check` bounds make true for every
+    allowed value **and** the column is `not_null`: `IDX` of it becomes `IOTA`,
+    `AND` with it disappears;
+  - R4 `NVL` on a `not_null` column is the column.
+- **Must not fire:** a nullable column with the same check (its NULL rows are
+  filtered); bounds that don't imply the comparison (`GE 2`, `GT 1`, `LT 500`,
+  `EQ 1`, `LE 499` on `[1, 500]`); a sort with other keys, order or
+  direction; a table with no `sorted` constraint; a key that isn't a direct load.
+- **Validation:** unit tests for each rule and each must-not case; `./evaluate`
+  0 defects.
+- **Result:** geometric mean 1.19× → 1.26×; q0001 3.05× → **4.15×** (its
+  `SORT` of `lines` was the most expensive instruction); t08 2.15×, t12 1.70×.
 
-#### D6. Filter pushdown
-- **Deliverable:** `passes/pushdown.py`. Moves `predicate → IDX → GATHER`
-  earlier: below `SORT`, and below joins onto the side that owns the columns.
-- **DoD:**
-  - does not push across a `GROUP` or `TOPK`/`SLICE` unless that's valid;
-  - does not push a predicate that can error onto rows the original never
-    evaluated it on.
-- **Validation:**
-  - unit tests: pushing past a join and past a sort; refusing to push past
-    `TOPK`;
-  - q0001's `orders` filter now runs before the joins;
-  - `./evaluate` passes, including on the `dupes` and `nulls` profiles.
+#### D6. Filter before sort (done; the sort part of "filter pushdown")
+- **Deliverable:** `passes/filter_sort.py`. `SORT → gather → element-wise
+  predicate → IDX` becomes `predicate → IDX → SORT` of the kept rows only.
+- **Correctness:** a stable sort then a filter equals the filter then a stable
+  sort (ties keep their stored order either way). The predicate still runs on
+  every row, so it can't add an error. Applied only when every column involved
+  has the sort keys' length on any data (row-space fact; otherwise the new
+  gather could go out of range), and only when the old sort and the sorted
+  columns end up unused, so a sort is never added.
+- **Validation:** unit tests (moves before the sort; ties with NULL keys keep
+  their order; a sort used elsewhere and columns of other lengths are left
+  alone); `./evaluate` 0 defects.
+- **Result:** q0007 2.70× → **3.92×**; geometric mean 1.28×.
+- **Not done yet:** pushing filters below **joins** (q0001's `orders` filter is
+  already applied before its join; the other two joins in q0001 run on every
+  line). That's join reordering, kept for later.
 
 #### D7. Sort postponement
 - **Deliverable:** `passes/sort_late.py`. Moves a `SORT` that sets the output

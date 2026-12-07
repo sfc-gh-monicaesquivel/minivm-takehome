@@ -1,0 +1,7 @@
+{"dept": {"columns": [{"name": "d_id", "type": "INT"}, {"name": "d_name", "type": "STR"}], "key": ["d_id"], "not_null": ["d_name"],
+          "rows": [[1, "Eng"], [2, "Ops"], [3, "Sales"]]},
+ "emp": {"columns": [{"name": "e_id", "type": "INT"}, {"name": "e_dept", "type": "INT"}, {"name": "e_name", "type": "STR"},
+                     {"name": "e_pay", "type": "NUM"}, {"name": "e_start", "type": "DATE"}],
+         "key": ["e_id"], "not_null": ["e_pay"], "refs": {"e_dept": "dept.d_id"}, "check": {"e_pay": ["0", null]}, "sorted": ["e_id"],
+         "rows": [[1, 1, "ann", "120.50", "2020-01-05"], [2, 2, "bob", "90", "2021-03-01"], [3, 1, " cy ", "150.25", "2019-07-30"],
+                  [4, null, "dee", "80", "2022-11-11"], [5, 3, "eve", "200", "2018-02-28"], [6, 2, null, "95.5", "2023-06-01"]]}}

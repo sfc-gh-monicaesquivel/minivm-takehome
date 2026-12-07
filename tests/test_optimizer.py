@@ -282,6 +282,143 @@ class Sinking(Behaves):
             self.assertEquivalent(src, new, DATA_PATH)
 
 
+class Constraints(Behaves):
+    """D5. Uses the example schema: lines is sorted by (l_order, l_no) with key (l_order, l_no),
+    l_qty is not_null with check [1, 500], suppliers.s_rating has check [1, 5] but is nullable,
+    categories.k_name is not_null."""
+
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["constraints", "dce"])
+
+    def test_sort_matching_sorted_constraint_is_dropped(self):
+        src = ("LOAD o, lines.l_order\nLOAD n, lines.l_no\nLOAD q, lines.l_qty\n"
+               "SORT p, o ASC NF, n ASC NF\nGATHER a, o, p\nGATHER b, n, p\nGATHER c, q, p\nOUT a, b, c\n")
+        new = self.opt(src)
+        self.assertNotIn("SORT", new)
+        self.assertNotIn("GATHER", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+    def test_sort_prefix_also_identity(self):
+        src = "LOAD o, lines.l_order\nLOAD q, lines.l_qty\nSORT p, o ASC NF\nGATHER c, q, p\nOUT c\n"
+        new = self.opt(src)
+        self.assertNotIn("SORT", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+
+    def test_sort_kept_when_not_matching(self):
+        cases = [
+            "LOAD o, lines.l_order\nLOAD n, lines.l_no\nSORT p, n ASC NF, o ASC NF\nGATHER c, o, p\nOUT c\n",
+            "LOAD o, lines.l_order\nSORT p, o DESC NF\nGATHER c, o, p\nOUT c\n",
+            "LOAD o, orders.o_id\nSORT p, o ASC NF\nGATHER c, o, p\nOUT c\n",          # orders has no sorted
+            "LOAD o, lines.l_order\nGT m, o, 3\nIDX i, m\nGATHER o2, o, i\nSORT p, o2 ASC NF\n"
+            "GATHER c, o2, p\nOUT c\n",                                                 # not a direct LOAD
+        ]
+        for src in cases:
+            new = self.opt(src)
+            self.assertIn("SORT", new, src)
+            self.assertEquivalent(src, new, DATA_PATH)
+
+    def test_check_on_not_null_column_drops_filter(self):
+        src = ("LOAD q, lines.l_qty\nLOAD o, lines.l_order\nGE m, q, 1\nIDX i, m\n"
+               "GATHER a, o, i\nGATHER b, q, i\nOUT a, b\n")
+        new = self.opt(src)
+        self.assertNotIn("GE", new)
+        self.assertNotIn("IDX", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+    def test_check_on_nullable_column_keeps_filter(self):
+        # s_rating has check [1, 5] but no not_null: NULL ratings are filtered by GE
+        src = "LOAD r, suppliers.s_rating\nLOAD s, suppliers.s_id\nGE m, r, 1\nIDX i, m\nGATHER a, s, i\nOUT a\n"
+        new = self.opt(src)
+        self.assertIn("GE", new)
+        tables = {"suppliers": {"columns": [{"name": "s_id", "type": "INT"}, {"name": "s_rating", "type": "INT"}],
+                                "rows": [[1, None], [2, 3]]}}
+        self.assertEquivalent(src, new, tables)
+
+    def test_check_that_does_not_imply_the_filter(self):
+        for cmp_ in ("GE m, q, 2", "GT m, q, 1", "LT m, q, 500", "EQ m, q, 1", "LE m, q, 499"):
+            src = f"LOAD q, lines.l_qty\n{cmp_}\nIDX i, m\nGATHER a, q, i\nOUT a\n"
+            new = self.opt(src)
+            self.assertIn("IDX", new, cmp_)
+            self.assertEquivalent(src, new, DATA_PATH)
+
+    def test_literal_on_the_left_and_and(self):
+        src = ("LOAD q, lines.l_qty\nLOAD o, lines.l_order\nLE m, 1, q\nGT n, o, 5\nAND x, n, m\n"
+               "IDX i, x\nGATHER a, o, i\nOUT a\n")
+        new = self.opt(src)
+        self.assertNotIn("AND", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+
+    def test_nvl_on_not_null_column(self):
+        src = "LOAD k, categories.k_name\nNVL a, k, ''\nOUT a\n"
+        self.assertNotIn("NVL", self.opt(src))
+        self.assertEquivalent(src, self.opt(src), DATA_PATH)
+        src2 = "LOAD p, products.p_name\nNVL a, p, ''\nOUT a\n"                        # nullable
+        self.assertIn("NVL", self.opt(src2))
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+            self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
+class FilterBeforeSort(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["filter_sort", "dce"])
+
+    SRC = ("LOAD id, orders.o_id\nLOAD d, orders.o_date\nLOAD a, orders.o_amt\n"
+           "SORT p, a DESC NL, id ASC NF\nGATHER id1, id, p\nGATHER d1, d, p\nGATHER a1, a, p\n"
+           "YEAR y, d1\nEQ m1, y, 2023\nMONTH mo, d1\nEQ m2, mo, 7\nAND m, m1, m2\nIDX i, m\n"
+           "GATHER r1, id1, i\nGATHER r2, a1, i\nOUT r1, r2\n")
+
+    def test_filter_moves_before_sort(self):
+        new = self.opt(self.SRC)
+        prog = ir.parse(new)
+        self.assertLess(next(k for k, x in enumerate(prog) if x.op == "IDX"),
+                        next(k for k, x in enumerate(prog) if x.op == "SORT"), new)
+        self.assertEqual(sum(x.op == "SORT" for x in prog), 1)
+        for data in (DATA_PATH, T):
+            pass
+        self.assertEquivalent(self.SRC, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(self.SRC, DATA_PATH))
+
+    def test_ties_keep_their_order(self):
+        # many equal sort keys: stable order must be the same either way
+        src = ("LOAD k, t.k\nLOAD v, t.v\nLOAD x, t.x\nSORT p, k ASC NL\nGATHER k1, k, p\n"
+               "GATHER v1, v, p\nGATHER x1, x, p\nNE m, v1, 'c'\nIDX i, m\nGATHER a, v1, i\nGATHER b, k1, i\nOUT a, b\n")
+        new = self.opt(src)
+        self.assertLess(new.index("IDX"), new.index("SORT"), new)
+        tables = {"t": {"columns": T["t"]["columns"],
+                        "rows": [[1, "a", "0"], [1, "b", "0"], [None, "c", "0"], [1, "d", "0"], [None, "e", "0"]]}}
+        self.assertEquivalent(src, new, tables)
+        self.assertEquivalent(src, new)
+
+    def test_sort_used_elsewhere_is_left_alone(self):
+        src = ("LOAD k, t.k\nLOAD v, t.v\nSORT p, k ASC NF\nGATHER k1, k, p\nGATHER v1, v, p\n"
+               "GT m, k1, 1\nIDX i, m\nGATHER a, v1, i\nOUT a, v1\n")
+        new = self.opt(src)
+        self.assertEqual(new.index("SORT") < new.index("IDX"), True, new)
+        self.assertEquivalent(src, new)
+
+    def test_columns_of_other_lengths_are_left_alone(self):
+        # x has more rows than the sort key: filtering x first could index past the keys
+        src = ("LOAD k, suppliers.s_id\nLOAD x, orders.o_amt\nSORT p, k ASC NF\nGATHER x1, x, p\n"
+               "GT m, x1, 100\nIDX i, m\nGATHER a, x1, i\nOUT a\n")
+        new = self.opt(src)
+        self.assertLess(new.index("SORT"), new.index("IDX"), new)
+        self.assertEquivalent(src, new, DATA_PATH)
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+            self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
 class Driver(unittest.TestCase):
     def test_invalid_input_is_returned_unchanged(self):
         for src in ("LOAD a, t.k\n", "garbage here\n", "OUT x\n"):
