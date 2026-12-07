@@ -25,3 +25,5 @@
   10 optimization passes ordered by risk) plus the few-days/unlimited-compute plan.
 - Rewrote docs/PLAN.md: each task now has a deliverable, definition of done and validation tests;
   added global quality gates G1-G6, target repo layout, and tables for the Part 2 tasks.
+- Verified bin/minivm on macOS arm64 (wrapper picks minivm-macos-aarch64): README example 26 rows/136 cycles,
+  all 8 examples match examples/expected exactly, the error path exits 1, `--schema` works (8 tables).
