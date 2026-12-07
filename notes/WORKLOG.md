@@ -23,3 +23,5 @@
 ## 2026-12-07: Session 1 (planning)
 - Wrote PLAN.md (moved to docs/PLAN.md): take-home task list (foundations, evaluator first, bench,
   10 optimization passes ordered by risk) plus the few-days/unlimited-compute plan.
+- Rewrote docs/PLAN.md: each task now has a deliverable, definition of done and validation tests;
+  added global quality gates G1-G6, target repo layout, and tables for the Part 2 tasks.

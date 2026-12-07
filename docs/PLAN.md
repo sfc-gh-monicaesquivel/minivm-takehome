@@ -1,181 +1,424 @@
 # Plan
 
 Two parts:
-1. **Task list:** what has to be built for `./optimize` and `./evaluate` in this take-home (2–3 hours).
-2. **A few days with unlimited compute and tokens:** how I'd take it further.
+1. **Take-home task list** (2–3 hours): every task with its **deliverable**,
+   **definition of done (DoD)** and **validation tests**.
+2. **A few days with unlimited compute and tokens:** how I'd take it further,
+   with the same structure.
 
-Guiding principle: **correctness before speed.** A rewrite that silently changes
-results is worse than no rewrite. So the evaluator is built first, and every
-optimization pass is checked against it before it's enabled.
+**Guiding principle: correctness before speed.** A rewrite that silently
+changes results is worse than no rewrite. So the evaluator is built first,
+and no optimization pass is enabled until it passes the evaluator.
+
+## Global quality gates (apply to every task)
+
+| Gate | Command | Required result |
+|---|---|---|
+| G1. Unit tests | `python3 -m unittest discover tests` | all pass |
+| G2. Example check | `scripts/bench.sh` | every example's rows match `examples/expected/`, and optimized cycles ≤ original |
+| G3. Evaluator on own optimizer | `./evaluate ./optimize` | exit 0, in ≤ 120 s |
+| G4. Mutants caught | `scripts/mutants.sh` | `./evaluate` exits non-zero for every mutant in `tests/mutants/` |
+| G5. Time limit | `scripts/bench.sh` | `./optimize` ≤ 1 s for every program, including a 20,000-instruction stress program |
+| G6. Repo hygiene | `git ls-files \| xargs file \| grep -v text` | no binaries in the repo; work log and AI-usage notes updated in the same commit |
+
+A task is done only when its own DoD **and** every gate that applies to it pass.
+
+## Repository layout (target)
+
+```
+optimize, evaluate            sh wrappers -> python3 src/...
+src/minivm/ir.py              parser, printer, IR
+src/minivm/opcodes.py         opcode metadata
+src/minivm/schema.py          schema loader
+src/minivm/passes/*.py        optimization passes
+src/minivm/optimizer.py       pass pipeline, time budget, fallback
+src/minivm/evaluator.py       generator, runner, comparer
+src/minivm/datagen.py         data generation that satisfies the constraints
+tests/                        unittest suites
+tests/programs/               extra hand-written programs
+tests/mutants/                deliberately broken optimizers
+scripts/bench.sh, scripts/mutants.sh
+docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
+```
 
 ---
 
-## Part 1: Take-home task list
+## Part 1: Take-home tasks
 
 ### A. Foundations
-- [ ] A1. Wrappers: `optimize` and `evaluate` stay `/bin/sh` scripts that
-      `exec python3 src/...`. Standard library only, no build step, no binaries.
-- [ ] A2. Parser for `.mini` programs: comments (`;`), opcodes, registers,
-      literals (INT, NUM, STR, DATE, NULL), table.column refs, sort keys.
-- [ ] A3. Printer that turns the IR back into a valid program. Round-trip test:
-      parse → print → minivm gives identical rows and cycles on every example.
-- [ ] A4. Opcode table: for each opcode, which operands are outputs and which are
-      inputs, element-wise or not, and whether it can error (DIV by zero, type errors).
-- [ ] A5. Schema loader: tables, column types, `key`, `not_null`, `refs`,
-      `check`, `sorted`, `stats`.
-- [ ] A6. Fallback: if parsing or any pass fails, or the time budget (≈0.8 s)
-      runs out, print the original program unchanged. The 1 s limit and
-      correctness are never put at risk.
+
+#### A1. Entry-point wrappers
+- **Deliverable:** `optimize` and `evaluate` as `/bin/sh` scripts that
+  `exec python3 "$(dirname "$0")/src/..." "$@"`.
+- **DoD:** both run from any working directory, with standard-library Python
+  only, and pass through stdout, stderr and the exit code.
+- **Validation:**
+  - Running `./optimize examples/programs/q0001.mini examples/schema.json` from
+    the repo root and from `/tmp` gives the same output.
+  - Wrong argument count → usage on stderr, exit 2.
+  - `grep -r "^import\|^from" src` shows only standard-library modules.
+
+#### A2. Parser
+- **Deliverable:** `ir.parse(text) -> Program`: a list of
+  `Instr(op, outs, ins, comment, line)`, covering comments, registers,
+  literals (INT, NUM, STR with escapes, DATE, NULL, BOOL),
+  `table.column` refs and sort keys (`ASC/DESC`, `NF/NL`).
+- **DoD:** parses all 8 examples, plus every syntax form in
+  `docs/language.md`; bad input raises `ParseError` with the line number.
+- **Validation:** `tests/test_parser.py`:
+  - one test per literal type and sort-key form;
+  - all examples parse;
+  - the malformed inputs in `docs/language.md` are rejected.
+
+#### A3. Printer and round trip
+- **Deliverable:** `ir.render(Program) -> str`.
+- **DoD:** `parse(render(parse(p)))` equals `parse(p)`, and the printed
+  program runs identically in minivm.
+- **Validation:** `tests/test_roundtrip.py`: for every example, the printed
+  program gives the **same rows and the same cycles** as the original in
+  `bin/minivm`.
+
+#### A4. Opcode metadata
+- **Deliverable:** `opcodes.py`. For every opcode: which operands are outputs
+  and which inputs, the operand kinds, whether it's element-wise, whether it
+  can error, and whether it preserves row order.
+- **DoD:** every opcode listed in `docs/instructions/README.md` has an entry.
+- **Validation:** `tests/test_opcodes.py`:
+  - the opcode set in the table equals the set parsed from the docs index;
+  - for each opcode, a small program runs in minivm and the read/write
+    metadata is consistent with it.
+
+#### A5. Schema loader
+- **Deliverable:** `schema.load(path)` returning tables, column types,
+  `key`, `not_null`, `refs`, `check`, `sorted` and `stats`. Names are
+  normalized to be case-insensitive.
+- **DoD:** loads `examples/schema.json`, plus the output of
+  `bin/minivm --schema` on any table set.
+- **Validation:** `tests/test_schema.py`:
+  - loaded values match hand-checked values from `examples/schema.json`;
+  - mixed-case names resolve;
+  - missing optional sections load as empty.
+
+#### A6. Optimizer driver with fallback
+- **Deliverable:** `optimizer.py`, which runs the pass pipeline under a 0.8 s
+  budget. If any exception occurs or the budget runs out, it prints the
+  original program unchanged.
+- **DoD:** never crashes and never goes over 1 s; with no passes enabled, the
+  output runs identically to the input.
+- **Validation:** `tests/test_driver.py`:
+  - a pass that raises an exception → output equals the input;
+  - a pass that sleeps → output equals the input, total time < 1 s;
+  - a 20,000-instruction generated program finishes in < 1 s.
 
 ### B. Evaluator (`./evaluate OPTIMIZER`), built before the optimizer
-- [ ] B1. Test corpus: `examples/programs/*.mini`, plus any extra programs
-      under `tests/programs/`.
-- [ ] B2. Data generator that satisfies the constraints in `examples/schema.json`:
-  - [ ] Respect `key` (unique, not null), `not_null`, `refs` (generate parent
-        tables first and pick child values from the parent key), `check`
-        bounds, and `sorted` (sort the rows after generating them).
-  - [ ] Target edge cases: empty tables, 1-row tables, all-NULL nullable
-        columns, heavy duplicates, boundary values of `check` ranges,
-        empty strings, trailing spaces, mixed case, NUM scale variants
-        (`1.0` vs `1.00`), dates around month and year ends, and values
-        near the literals used in the program.
-  - [ ] Mix in the real `examples/data.json` and small mutations of it.
-  - [ ] Seeded randomness, so every defect can be reproduced.
-- [ ] B3. Differential runner: for each program and dataset, run the original
-      and the optimized program through `bin/minivm`.
-  - [ ] Original errors → skip ("anything goes").
-  - [ ] Optimizer crashes, times out (>1 s), or prints an invalid program → defect.
-  - [ ] Optimized errors when the original didn't → defect.
-- [ ] B4. Result comparer:
-  - [ ] Same `ncols`.
-  - [ ] Rows compared as a multiset, unless the original's output order is
-        fixed by `SORT` or `TOPK` reaching `OUT`. In that case compare in order,
-        but allow ties to appear in any order.
-  - [ ] Numbers equal within 1e-6 relative. NUM strings are parsed as decimals.
-        NULL matches only NULL.
-- [ ] B5. Budget: run in parallel, stop at ≈110 s, exit non-zero on the first
-      confirmed defect, and print a minimal reproduction (program, seed, diff).
-- [ ] B6. Self-test with deliberately broken optimizers in `tests/mutants/`,
-      each of which `./evaluate` must flag:
-      drop a filter, drop a `SORT`, swap `GT`→`GE`, drop `NVL`, change
-      `HJOIN` operand order, return a program that errors, and sleep 2 s.
-      Also check that `cat` (the identity optimizer) exits 0.
+
+#### B1. Test corpus
+- **Deliverable:** corpus loader that combines `examples/programs/*.mini` and
+  `tests/programs/*.mini`. Hand-written programs target each opcode family:
+  joins, grouping, sort and top-k, strings, dates, NULL logic.
+- **DoD:** at least 20 programs, and every opcode appears in at least one.
+- **Validation:** a script that reports opcode coverage; every corpus program
+  runs without error on `examples/data.json`.
+
+#### B2. Data generator that satisfies the constraints
+- **Deliverable:** `datagen.generate(schema, seed, profile) -> table-set JSON`.
+- **DoD:**
+  - Generates parent tables before the tables that reference them, and honors
+    `key`, `not_null`, `refs`, `check` and `sorted`.
+  - Profiles: `empty`, `single`, `nulls`, `dupes`, `boundary` (check bounds,
+    literals from the program ±1), `strings` (empty, trailing spaces, mixed
+    case), `numscale` (`1.0` vs `1.00`), `dates` (month and year ends, leap
+    days), `stats-like` (follows the histograms and common values), and
+    `mutate-real` (perturbs `examples/data.json`).
+  - The same seed always gives the same output.
+- **Validation:** `tests/test_datagen.py`:
+  - for 500 seeds × every profile, `bin/minivm` accepts the generated
+    table set; it checks every constraint itself, so any violation is an error;
+  - same seed → byte-identical JSON;
+  - each profile yields its target property (e.g. `empty` has 0 rows, `nulls`
+    has ≥ 1 NULL per nullable column).
+
+#### B3. Differential runner
+- **Deliverable:** `evaluator.check(optimizer, program, tables) -> Verdict`.
+- **DoD:**
+  - Original errors → `SKIP`.
+  - Optimizer crashes, exits non-zero, takes > 1 s, or prints an empty or
+    invalid program → `DEFECT`.
+  - Optimized program errors when the original didn't → `DEFECT`.
+  - Result mismatch (B4) → `DEFECT`; otherwise `OK`.
+- **Validation:** `tests/test_runner.py`: one test per verdict path, using
+  tiny stub optimizers.
+
+#### B4. Result comparer
+- **Deliverable:** `compare(orig, opt, ordered: bool) -> diff | None`.
+- **DoD:**
+  - `ncols` must be equal.
+  - **Ordered** only if the original's `OUT` columns come from a
+    `SORT` or `TOPK` chain. Otherwise rows are compared as a multiset.
+  - When ordered, rows that tie on the sort keys may appear in any order.
+  - Numbers: `|a-b| ≤ 1e-6 · max(|a|,|b|)`, and NUM strings are parsed with
+    `decimal`. INT given as a string compares equal to the JSON integer.
+    NULL matches only NULL.
+- **Validation:** `tests/test_compare.py`:
+  - permuted rows: equal when unordered, unequal when ordered;
+  - ties permuted under a sort: equal;
+  - `"250.00"` equals `250.0000001` (within tolerance), and `"250.00"` vs
+    `250.01` is unequal;
+  - `null` vs `0`: unequal;
+  - a different number of duplicate rows: unequal.
+
+#### B5. CLI, budget and reporting
+- **Deliverable:** `./evaluate OPTIMIZER`:
+  - runs the corpus × datasets on a parallel worker pool;
+  - stops before 110 s;
+  - exits 1 on the first defect and 0 if none are found.
+- **DoD:** each defect report includes the program, the optimized program,
+  the seed, the profile, the dataset path and a row diff, enough to reproduce
+  it with a single `bin/minivm` command.
+- **Validation:**
+  - `time ./evaluate ./optimize` takes ≤ 120 s;
+  - a reported defect reproduces by rerunning the command in the report;
+  - `./evaluate cat` (the identity optimizer, through a small wrapper) exits 0.
+
+#### B6. Mutant self-test
+- **Deliverable:** `tests/mutants/` and `scripts/mutants.sh`. Each mutant is a
+  broken optimizer:
+  - `drop_filter`: removes one `IDX` and its `GATHER`s;
+  - `drop_sort`: removes a `SORT`;
+  - `gt_to_ge`: changes `GT` to `GE`;
+  - `drop_nvl`: removes an `NVL`;
+  - `swap_join`: swaps the two `HJOIN` inputs;
+  - `off_by_one_slice`: shifts a `SLICE` by one;
+  - `inject_error`: makes the program error;
+  - `garbage`: prints an invalid program;
+  - `slow`: sleeps 2 s;
+  - `empty_out`: outputs an empty column.
+- **DoD:** `./evaluate` exits non-zero for **every** mutant and exits 0 for
+  the identity optimizer.
+- **Validation:** `scripts/mutants.sh` prints a pass/fail table and exits
+  non-zero if any mutant survives. This is gate G4.
 
 ### C. Benchmark tooling
-- [ ] C1. `scripts/bench.sh`: for every example, print original cycles,
-      optimized cycles, speed-up, rows-match against `examples/expected/`,
-      and optimizer runtime.
-- [ ] C2. Record the results in `notes/WORKLOG.md` after each pass is added.
 
-### D. Optimization passes (safest first; each one checked by the evaluator before it's enabled)
-- [ ] D1. **Dead-code elimination:** work backward from `OUT` and drop every
-      instruction whose result is never used. Only drop instructions that can't
-      raise an error, or whose error would make the original fail anyway.
-      This one pass removes most of the unused `GATHER`s (q0001 gathers 14
-      columns and outputs 4).
-- [ ] D2. **Copy and common-subexpression elimination:** identical
-      instructions on identical inputs are computed once, and duplicate
-      `LOAD`s are merged.
-- [ ] D3. **GATHER folding:** `GATHER(GATHER(x, i), j)` becomes
-      `GATHER(x, GATHER(i, j))`. That gathers the index once instead of every column.
-- [ ] D4. **Late materialization:** carry row-index vectors through filters
-      and joins, and gather only the columns that are actually used, at the
-      latest point.
-- [ ] D5. **Constraint-based simplification:**
-  - [ ] Remove filters that are always true under `check` or `not_null`
-        (e.g. `GE qty, 1` when `check l_qty: [1, …]`).
-  - [ ] Remove `NVL`/`ISNULL` on columns that are `not_null`.
-  - [ ] Remove a `SORT` whose keys match the table's `sorted` order when it's
-        applied directly to the loaded rows.
-- [ ] D6. **Filter pushdown:** move the selection (`IDX`+`GATHER`) below
-      `SORT` and below joins, onto the side that owns the predicate's columns.
-- [ ] D7. **Sort postponement:** move a `SORT` that sets the output order
-      to after the filters and joins, so it sorts fewer rows. Joins must keep
-      the order that's needed, or the sort keys must be re-applied at the end.
-- [ ] D8. **Join improvements:**
-  - [ ] Choose the `HJOIN` build/probe side using stats, where the output
-        order isn't needed.
-  - [ ] Replace `NLJOIN` with `HJOIN` for equality conditions.
-  - [ ] Remove joins whose only effect is a check that a match exists,
-        when `refs` + `not_null` guarantee every row matches and the joined
-        table's columns are never used.
-- [ ] D9. **Cheaper equivalents:** use `TOPK` instead of `SORT`+`SLICE`,
-      simplify expressions (`x AND TRUE`, `NOT NOT x`), constant-fold
-      literals, and prefer operations that touch fewer string bytes (the cost
-      model charges per byte).
-- [ ] D10. **Cost model in the optimizer:** estimate cycles from `stats`
-      (row counts, selectivity from histograms and `common`, `avg_bytes`) and
-      apply a rewrite only when the estimate goes down.
+#### C1. Benchmark script
+- **Deliverable:** `scripts/bench.sh`, printing for each program: original
+  cycles, optimized cycles, speed-up, rows-match, and optimizer time.
+- **DoD:** exits non-zero on any row mismatch or any optimizer time > 1 s.
+- **Validation:**
+  - with the identity optimizer, the table shows 1.00× everywhere and the
+    cycles equal those in `examples/expected/*.json`;
+  - injecting a mutant makes it fail.
 
-### E. Deliverables
-- [ ] E1. Commit after each step, with the work log updated.
-- [ ] E2. `notes/AI_USAGE.md` kept up to date with models and tokens/spend.
-- [ ] E3. Raw AI session files in `ai-sessions/`, unedited.
-- [ ] E4. Final check on a fresh clone: `./optimize` and `./evaluate` run as
-      is once a `bin/minivm` build is added; no binaries are in the repo.
+#### C2. Results log
+- **Deliverable:** the bench table pasted into `notes/WORKLOG.md` after each
+  pass is added.
+- **DoD:** a before/after entry for every pass.
+- **Validation:** part of the review in E4.
 
-### Definition of done
-- `./evaluate ./optimize` exits 0, and `./evaluate` exits non-zero on every mutant.
-- Every example matches its expected rows, with a noticeably lower cycle count.
-- The optimizer runs in under 1 s per program.
+### D. Optimization passes (safest first)
+
+**Every pass must:**
+- (a) have unit tests on small IR fragments;
+- (b) keep G1–G5 passing;
+- (c) show a non-negative cycle change on all examples;
+- (d) be switchable on and off with `MINIVM_PASSES=...`, so a single pass can
+  be tested on its own with `./evaluate`.
+
+#### D1. Dead-code elimination
+- **Deliverable:** `passes/dce.py`. Works backward from `OUT` and drops
+  instructions whose results are never used.
+- **DoD:**
+  - never removes an instruction that can error, unless every input it could
+    fail on is also guaranteed by instructions that are kept;
+  - simplest rule: keep any instruction that can error;
+  - renumbers registers so the output is tidy.
+- **Validation:**
+  - unit test: unused `GATHER`s are removed; an unused `DIV` (can error on
+    zero) is kept;
+  - q0001's unused gathers are gone;
+  - `./evaluate` passes with only this pass enabled.
+
+#### D2. Common-subexpression elimination and duplicate LOADs
+- **Deliverable:** `passes/cse.py`.
+- **DoD:** identical `(op, inputs, literals)` are computed once; output
+  registers are not reused in a way that changes meaning.
+- **Validation:**
+  - unit test: two identical `LOAD`s become one;
+  - two `GT`s with different literals stay separate;
+  - `./evaluate` passes.
+
+#### D3. GATHER folding
+- **Deliverable:** `passes/gather_fold.py`.
+  `GATHER(GATHER(x,i),j)` becomes `GATHER(x, GATHER(i,j))`.
+- **DoD:** an index gathered once is reused across all columns; applied only
+  when the estimated cost goes down.
+- **Validation:**
+  - unit test on a 3-level gather chain;
+  - check that NULL and out-of-range behavior is unchanged
+    (per `docs/instructions/columns.md`);
+  - `./evaluate` passes.
+
+#### D4. Late materialization
+- **Deliverable:** `passes/late_mat.py`. Carries row indexes through filters
+  and joins, and gathers only the columns that are needed, as late as possible.
+- **DoD:** each output column is gathered from its base `LOAD` with a single
+  composed index.
+- **Validation:**
+  - in q0001, the number of `GATHER`s goes down while results match;
+  - `./evaluate` passes;
+  - the bench table shows a lower cycle count on the join-heavy examples.
+
+#### D5. Constraint-based simplification
+- **Deliverable:** `passes/constraints.py`.
+- **DoD:**
+  - drops a predicate that the `check` bounds make always true, keeping NULL
+    handling unchanged (only when `not_null` holds, or the predicate is false
+    or NULL on NULL anyway);
+  - drops `NVL`/`ISNULL` on `not_null` columns;
+  - drops a `SORT` that matches a `sorted` constraint and is applied directly
+    to the stored row order.
+- **Validation:**
+  - unit tests for each rule, plus a test that a **nullable** column with the
+    same check **keeps** its filter;
+  - the evaluator's `boundary` and `nulls` profiles must pass;
+  - q0001 drops `GE r76, r65, 1` only if the schema justifies it.
+
+#### D6. Filter pushdown
+- **Deliverable:** `passes/pushdown.py`. Moves `predicate → IDX → GATHER`
+  earlier: below `SORT`, and below joins onto the side that owns the columns.
+- **DoD:**
+  - does not push across a `GROUP` or `TOPK`/`SLICE` unless that's valid;
+  - does not push a predicate that can error onto rows the original never
+    evaluated it on.
+- **Validation:**
+  - unit tests: pushing past a join and past a sort; refusing to push past
+    `TOPK`;
+  - q0001's `orders` filter now runs before the joins;
+  - `./evaluate` passes, including on the `dupes` and `nulls` profiles.
+
+#### D7. Sort postponement
+- **Deliverable:** `passes/sort_late.py`. Moves a `SORT` that sets the output
+  order to the end, so it sorts only the final rows.
+- **DoD:**
+  - applied only if the instructions in between keep row order, or if the
+    sort keys can be carried to the end;
+  - the order of ties matches the original (stable sort: carry the original
+    row position as a final tiebreak key).
+- **Validation:**
+  - unit test where tie order would differ without the tiebreak key;
+  - the evaluator's ordered comparison passes on the `dupes` profile.
+
+#### D8. Join improvements
+- **Deliverable:** `passes/joins.py`:
+  - chooses the `HJOIN` build/probe side from stats when order doesn't matter;
+  - turns equality `NLJOIN`s into `HJOIN`;
+  - removes a join that only checks a match exists, when
+    `refs` + `not_null` guarantee every row matches and the joined table's
+    columns are never used.
+- **DoD:** each rule is gated by a check that it's equivalent; the
+  build-side swap is applied only on unordered outputs.
+- **Validation:**
+  - unit tests for each rule;
+  - a test that a nullable FK column keeps its join, because NULLs drop rows;
+  - `./evaluate` passes on `empty`, `dupes` and `nulls`.
+
+#### D9. Cheaper equivalents and constant folding
+- **Deliverable:** `passes/peephole.py`:
+  - `SORT`+`SLICE` → `TOPK`;
+  - `x AND TRUE` → `x`; `NOT NOT x` → `x`; folding constant literals;
+  - reusing a value that already exists instead of recomputing string work.
+- **DoD:** every rule follows the three-valued NULL logic in
+  `docs/instructions/logic.md`.
+- **Validation:**
+  - a unit test per rule;
+  - a NULL truth-table test comparing each rule's results in minivm;
+  - `./evaluate` passes.
+
+#### D10. Cost model
+- **Deliverable:** `cost.py`. Estimates cycles using `docs/cycles.md` and the
+  schema stats: row counts, selectivity from histograms and `common`, and
+  `avg_bytes`. Passes call it to decide whether to keep a rewrite.
+- **DoD:** the estimate is within ±25% of the real cycles on the examples,
+  and no accepted rewrite raises the real cycles on any example.
+- **Validation:**
+  - `tests/test_cost.py` compares the estimate with `bin/minivm` cycles on
+    every example and on 100 random datasets;
+  - the bench table shows no regressions.
+
+### E. Deliverables (submission)
+
+#### E1. Git history
+- **DoD:** one commit per task, with a descriptive message; never force-pushed.
+- **Validation:** `git log --oneline` lists the tasks in order.
+
+#### E2. AI usage notes
+- **DoD:** `notes/AI_USAGE.md` lists each model, what it was used for, and
+  tokens or spend per session.
+- **Validation:** the total is filled in before submitting.
+
+#### E3. Raw AI sessions
+- **DoD:** unedited session exports in `ai-sessions/`, one per session.
+- **Validation:** the file count matches the number of sessions in the work log.
+
+#### E4. Fresh-clone check
+- **DoD:** on a fresh clone with `bin/minivm` copied in, all of G1–G6 pass
+  with no other setup.
+- **Validation:** `git clone … /tmp/fresh && cp -r bin /tmp/fresh/ && cd /tmp/fresh && scripts/ci.sh`.
+  The `ci.sh` script runs all the gates.
+
+### Overall definition of done (take-home)
+1. G1–G6 all pass on a fresh clone.
+2. Every example's rows match, with a **noticeably** lower cycle count (target ≥ 1.5× geometric-mean speed-up).
+3. Every mutant is caught; `./evaluate ./optimize` exits 0.
+4. `docs/PLAN.md`, `notes/WORKLOG.md`, `notes/AI_USAGE.md` and `ai-sessions/` are complete.
 
 ---
 
 ## Part 2: A few days with unlimited compute and tokens
 
 ### Day 1: Make correctness something I can rely on
-- **Reference interpreter in Python**, cross-checked against `bin/minivm` on
-  millions of random programs. It gives (a) a fast in-process evaluator,
-  (b) exact cycle counts inside the optimizer, and (c) a precise reading of
-  NULL, type and error behavior.
-- **Random program generator:** well-typed programs built from SQL-like
-  templates (filter, join, group, sort, top-k, string and date expressions),
-  to test passes beyond the 8 examples.
-- **Large-scale differential fuzzing:** run every pass against millions of
-  (program, dataset) pairs across many cores, with automatic shrinking of
-  failing cases (delta debugging on both the program and the data).
-- **Formal checks where they're cheap:** prove the local rewrite rules
-  (predicate simplifications, constraint-based removals) with an SMT solver
-  (Z3) over NULL-aware, three-valued logic.
+
+| Task | Deliverable | DoD | Validation |
+|---|---|---|---|
+| 2.1 Reference interpreter | `src/minivm/interp.py` with the exact semantics and cycle count | Matches `bin/minivm` exactly (rows, errors, cycles) | 1M random (program, data) pairs with 0 differences; a test for every opcode |
+| 2.2 Random program generator | `progen.py` producing well-typed programs from SQL-like templates | Covers every opcode and constraint combination | Coverage report shows 100% of opcodes; ≥ 99% of generated programs run without error |
+| 2.3 Large-scale fuzzing with test-case shrinking | Distributed fuzzer + delta-debugging shrinker | Shrinks failures to ≤ 10 instructions and ≤ 5 rows | Planted bug found and shrunk in < 10 min; nightly run with 0 open defects |
+| 2.4 SMT checks of rules | Z3 encoding of NULL-aware predicate and constraint rules | Every local rule from D5 and D9 is proven | Proof script exits 0; a deliberately wrong rule is rejected |
 
 ### Day 2: Optimize with a proper query-planner design
-- **Lift programs into a relational plan:** scan, filter, project, join,
-  group, sort, limit. Optimize at that level, then generate MiniVM code back.
-  This is how real optimizers work, and it makes pushdown, join reordering
-  and projection pruning systematic rather than pattern-by-pattern.
-- **Equality saturation (e-graphs)** over the rewrite rules, choosing the
-  cheapest program with the exact cycle cost model and the schema stats.
-- **Join ordering** with dynamic programming over the join graph, using
-  `refs` constraints for cardinality estimates (an FK join keeps the child's
-  row count).
-- **Search-based superoptimization** for the hottest small fragments: use
-  compute to enumerate short equivalent instruction sequences and verify them.
+
+| Task | Deliverable | DoD | Validation |
+|---|---|---|---|
+| 2.5 Lift to relational plan | `lift.py` (MiniVM → plan) and `lower.py` (plan → MiniVM) | Lift + lower works on 100% of the corpus | Results identical to the original on all fuzz cases |
+| 2.6 E-graph optimizer | Equality saturation over the rewrite rules, choosing the cheapest program by the cost model | Finishes in < 0.8 s with a node limit | Bench shows ≥ the Part 1 speed-up; evaluator 0 defects |
+| 2.7 Join ordering | DP over the join graph, with estimates from `refs` and stats | Optimal order for ≤ 8 joins, greedy above that | Compared with brute force on small cases; cycles never above Part 1 |
+| 2.8 Superoptimizer for hot fragments | Enumerate and verify short equivalent sequences offline, and ship them as rewrite rules | Each shipped rule passes the SMT check and fuzzing | 0 defects; measurable reduction on the corpus |
 
 ### Day 3: Robustness and generalizing to unseen workloads
-- **Hidden-test mindset:** generate schemas that differ from the example
-  (new tables, types, constraint combinations), so the passes don't overfit
-  to `orders/lines/products/categories`.
-- **Data-independent wins first.** Stats describe only one dataset, but
-  results must be correct on any data with the schema. So stats steer cost
-  choices only, never correctness.
-- **Optimizer time profiling** to stay well under 1 s on 20,000-instruction
-  programs (passes that are linear in program size, caching, early exit).
-- **Learned cost and selectivity models** trained on fuzzing runs, used only
-  to rank alternatives that have already been proven equivalent.
+
+| Task | Deliverable | DoD | Validation |
+|---|---|---|---|
+| 2.9 Schema generator | Random schemas: new tables, types and constraint mixes | Optimizer behavior does not depend on the example table names | Speed-up and 0 defects hold on 1,000 random schemas |
+| 2.10 Stats steer cost only | Audit that stats are never used for correctness decisions | Code review plus tests | Evaluator runs with data that contradicts the stats: 0 defects |
+| 2.11 Optimizer time profiling | Every pass linear or near-linear in program size | p99 < 0.5 s on 20,000-instruction programs | Timing benchmark in CI |
+| 2.12 Learned cost model | Model trained on fuzzing cycle data, used only to rank rewrites already shown equivalent | Better rank accuracy than the analytical model | Held-out programs: higher speed-up, same 0 defects |
 
 ### Day 4: Use AI at scale, with checks
-- Use several agents in parallel: one proposes new rewrite rules from slow
-  programs, one tries to break each rule (adversarial data and programs), and
-  only rules that pass the fuzzing gate are merged.
-- Mine the cycle profiles of many programs for the instructions that cost
-  most, and focus work there.
-- Keep every agent session, prompt and result logged for review.
 
-### Risks and how I'd handle them
-| Risk | Mitigation |
-|---|---|
-| A rewrite is correct on the examples but wrong on other data | Evaluator plus fuzzing with edge-case data; checks for local rules |
-| Output-order rules misread | Compare as a multiset unless `SORT`/`TOPK` sets the order; mutant tests |
-| Optimizer slower than 1 s | Time budget with fallback to the original program |
-| The optimized program raises errors the original doesn't | Only remove or move instructions that can't error; the evaluator treats new errors as defects |
-| Overfitting to the 8 examples | Random program and schema generators |
+| Task | Deliverable | DoD | Validation |
+|---|---|---|---|
+| 2.13 Rule-proposer agent | Agent that reads slow programs and proposes rewrite rules | Proposed rules are only merged after the 2.3 and 2.4 checks pass | Merge log shows every merged rule passed |
+| 2.14 Adversarial agent | Agent that writes programs and data meant to break each rule | Runs against every new rule | Finds the planted mutants; its findings become regression tests |
+| 2.15 Profile mining | Cost breakdown per opcode across the corpus | Top-10 hotspots each addressed by a rule or documented as not addressed | Before/after bench table |
+| 2.16 Logging | Every agent's prompts, sessions and results stored | Complete and unedited | Spot-check by sampling |
+
+### Risks and mitigations
+
+| Risk | Mitigation | Validated by |
+|---|---|---|
+| A rewrite is correct on the examples but wrong on other data | Evaluator with edge-case data; fuzzing; SMT checks | B2, B6, 2.3, 2.4 |
+| Output-order rules misread | Order compared only when `SORT`/`TOPK` sets it; ties may permute | B4 tests, `drop_sort` mutant |
+| Optimizer slower than 1 s | Time budget with fallback to the original | A6, G5 |
+| The optimized program raises errors the original doesn't | Instructions that can error are never removed or moved speculatively | D1/D6 tests, `inject_error` mutant |
+| Overfitting to the 8 examples | Hand-written corpus, random program and schema generators | B1, 2.2, 2.9 |
+| The evaluator misses defects | Mutant suite must be caught 100% | G4 |
