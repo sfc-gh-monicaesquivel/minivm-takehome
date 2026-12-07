@@ -1,14 +1,24 @@
 """./evaluate OPTIMIZER: look for defects in an optimizer.
 
-For every program in the corpus:
-  1. Run `OPTIMIZER program.mini schema.json` once (the optimizer only sees
-     the schema, so its output is the same for any data). A crash, a non-zero
-     exit, no output, or more than 1 second is a defect.
-  2. Run the original and the optimized program through bin/minivm on the real
-     example data and on many generated table sets that satisfy the schema.
-       - original errors           -> skip (anything goes)
-       - optimized errors          -> defect
-       - results differ (compare.py rules) -> defect
+Checks run in tiers, cheapest first, and the run stops at the first tier that
+finds a defect (unless --keep-going):
+
+  tier 0  optimizer: run `OPTIMIZER program.mini schema.json` once per program,
+          shortest programs first (the optimizer only sees the schema, so its
+          output is the same for any data). A crash, a non-zero exit, no output,
+          or more than 1 second is a defect. On the first defect, still-running
+          optimizer processes are killed.
+  tier 1  static: the optimized text must parse, end with its only OUT, have as
+          many OUT columns as the original, and read only registers it has set.
+          Confirmed with one minivm run before it is reported.
+  tier 2+ data: original vs optimized through bin/minivm, one dataset kind per
+          tier, cheapest first: real, empty, single, small, nulls, dupes,
+          boundary, wide (generated data satisfies the schema).
+            - original errors                    -> skip (anything goes)
+            - optimized errors                   -> defect
+            - results differ (compare.py rules)  -> defect
+
+Within a tier, checks run in parallel; a tier finishes before the next starts.
 
 Exit status: 0 if no defect was found, 1 if any was, 2 on usage errors.
 """
@@ -23,7 +33,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import compare, datagen, order
+from . import compare, datagen, ir, order
 from .schema import Schema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -65,27 +75,108 @@ def run_minivm(program_path, data_path, timeout=30):
     return json.loads(r.stdout), None
 
 
-def run_optimizer(optimizer, program, schema, timeout=OPT_TIME_LIMIT):
-    """Return (stdout, elapsed) or raise Defect."""
+class Stopped(Exception):
+    """The run is stopping (a defect was found elsewhere); result unknown."""
+
+
+def _kill(p):
+    """Kill an optimizer and anything it started; it may already be gone."""
+    try:
+        os.killpg(p.pid, 9)
+    except OSError:
+        try:
+            p.kill()
+        except OSError:
+            pass
+
+
+class Procs:
+    """Running optimizer processes, so they can be killed when the run stops."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.live = set()
+        self.stopping = False
+
+    def start(self, cmd):
+        with self.lock:
+            if self.stopping:
+                raise Stopped()
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, start_new_session=True)
+            self.live.add(p)
+            return p
+
+    def done(self, p):
+        with self.lock:
+            self.live.discard(p)
+
+    def kill_all(self):
+        with self.lock:
+            self.stopping = True
+            for p in self.live:
+                _kill(p)
+
+
+def run_optimizer(optimizer, program, schema, procs, timeout=OPT_TIME_LIMIT):
+    """Return (stdout, elapsed) or raise Defect / Stopped."""
     best = None
+    hard = max(3 * timeout, 3)
     for attempt in range(2):          # one retry to absorb scheduler noise
         t0 = time.monotonic()
         try:
-            r = subprocess.run([optimizer, program, schema], capture_output=True,
-                               text=True, timeout=max(3 * timeout, 3))
-        except subprocess.TimeoutExpired:
-            raise Defect(f"optimizer did not finish within {3 * timeout:.0f}s")
+            p = procs.start([optimizer, program, schema])
         except OSError as e:
             raise Defect(f"optimizer could not be run: {e}")
+        try:
+            out, err = p.communicate(timeout=hard)
+        except subprocess.TimeoutExpired:
+            _kill(p)
+            p.communicate()
+            raise Defect(f"optimizer did not finish within {hard:.0f}s")
+        finally:
+            procs.done(p)
         elapsed = time.monotonic() - t0
-        if r.returncode != 0:
-            raise Defect(f"optimizer exited {r.returncode}: {r.stderr.strip()[:500]}")
-        if not r.stdout.strip():
+        if procs.stopping:
+            raise Stopped()
+        if p.returncode != 0:
+            raise Defect(f"optimizer exited {p.returncode}: {err.strip()[:500]}")
+        if not out.strip():
             raise Defect("optimizer printed no program")
-        best = (r.stdout, elapsed)
+        best = (out, elapsed)
         if elapsed <= timeout:
             return best
     raise Defect(f"optimizer took {best[1]:.2f}s (limit {timeout:.0f}s)")
+
+
+def static_problems(text, ncols):
+    """Problems visible without running the program (empty list if none)."""
+    try:
+        prog = ir.parse(text)
+    except ir.ParseError as e:
+        return [f"does not parse: {e}"]
+    if not prog:
+        return ["no instructions"]
+    problems = []
+    outs = [k for k, i in enumerate(prog) if i.op == "OUT"]
+    if outs != [len(prog) - 1]:
+        problems.append("must end with its only OUT")
+    elif ncols is not None and len(prog[-1].args) != ncols:
+        problems.append(f"OUT has {len(prog[-1].args)} columns, the original has {ncols}")
+    defined = set()
+    for ins in prog:
+        for r in ir.sources(ins):
+            if r not in defined:
+                problems.append(f"line {ins.line}: {ins.op} reads {r} before it is set")
+                break
+        defined.update(ir.dests(ins))
+        if len(problems) > 2:
+            break
+    return problems
+
+
+# Dataset kinds, cheapest first: one data tier each.
+DATA_TIERS = ["real", "empty", "single", "small", "nulls", "dupes", "boundary", "wide"]
+assert sorted(DATA_TIERS[1:]) == sorted(datagen.PROFILES)
 
 
 class Case:
@@ -94,6 +185,7 @@ class Case:
 
 
 def corpus(args):
+    """All programs, shortest first (cheapest to optimize and to run)."""
     cases = []
     for d in args.programs:
         for p in sorted(glob.glob(os.path.join(d, "*.mini"))):
@@ -101,6 +193,7 @@ def corpus(args):
             schema = base + ".schema.json" if os.path.exists(base + ".schema.json") else args.schema
             data = base + ".data.json" if os.path.exists(base + ".data.json") else args.data
             cases.append(Case(os.path.relpath(p, ROOT), p, schema, data))
+    cases.sort(key=lambda c: (os.path.getsize(c.program), c.name))
     return cases
 
 
@@ -114,6 +207,9 @@ class Evaluator:
         self.lock = threading.Lock()
         self.stats = {"checked": 0, "skipped": 0, "instr_fallback": 0}
         self.cycles = []
+        self.procs = Procs()
+        self.tier = "optimizer"
+        self.tiers_run = []
 
     def log(self, msg):
         if self.args.verbose:
@@ -121,17 +217,27 @@ class Evaluator:
 
     def defect(self, case, msg, data_path=None, opt_path=None):
         with self.lock:
-            self.defects.append((case.name, msg, data_path, opt_path))
+            self.defects.append((case.name, f"[tier {self.tier}] {msg}", data_path, opt_path))
+
+    def stop_requested(self):
+        return bool(self.defects) and not self.args.keep_going
 
     # -- per program ------------------------------------------------------------
 
     def prepare(self, case):
         """Optimize once and instrument the original. Returns a job context."""
-        text = open(case.program).read()
+        with open(case.program) as f:
+            text = f.read()
+        if self.stop_requested():
+            return None
         try:
-            opt_text, elapsed = run_optimizer(self.optimizer, case.program, case.schema)
+            opt_text, elapsed = run_optimizer(self.optimizer, case.program, case.schema, self.procs)
+        except Stopped:
+            return None
         except Defect as e:
             self.defect(case, str(e))
+            if self.stop_requested():
+                self.procs.kill_all()
             return None
         safe = case.name.replace(os.sep, "_")
         opt_path = os.path.join(self.tmp, safe + ".opt.mini")
@@ -148,14 +254,35 @@ class Evaluator:
             self.log(f"{case.name}: order analysis failed ({e}); comparing as multiset")
         self.log(f"{case.name}: optimized in {elapsed:.2f}s; "
                  f"order {'specified' if info and info.ordered else 'free'}")
-        return {"case": case, "text": text, "opt": opt_path, "inst": inst_path, "info": info}
+        return {"case": case, "text": text, "opt": opt_path, "opt_text": opt_text,
+                "inst": inst_path, "info": info}
 
-    def datasets(self, ctx):
-        """Dataset specs: ('real', None) or (profile, seed); generated lazily in workers."""
-        yield "real", None
-        for seed in range(self.args.seeds):
-            for prof in datagen.PROFILES:
-                yield prof, self.args.seed + seed
+    def static_check(self, ctx):
+        """Tier 1: problems visible in the optimized text, confirmed with one minivm run."""
+        if self.stop_requested():
+            return
+        case, info = ctx["case"], ctx["info"]
+        problems = static_problems(ctx["opt_text"], info.ncols if info else None)
+        if not problems:
+            return
+        # Our parser is not minivm: only report what minivm confirms on the real data
+        # (and only if the original itself runs there, else anything goes).
+        orig, _ = run_minivm(case.program, case.data)
+        if orig is None:
+            return
+        opt, err = run_minivm(ctx["opt"], case.data)
+        if opt is None or opt.get("ncols") != orig.get("ncols"):
+            detail = err or f"ncols {opt.get('ncols')} vs {orig.get('ncols')}"
+            self.defect(case, f"optimized program is invalid: {'; '.join(problems)} "
+                              f"(minivm: {detail})", case.data, ctx["opt"])
+        else:
+            self.log(f"{case.name}: static check said {problems} but minivm runs it; ignored")
+
+    def datasets(self, ctx, kind):
+        """Dataset specs for one tier: ('real', None) or (profile, seed)."""
+        if kind == "real":
+            return [("real", None)]
+        return [(kind, self.args.seed + s) for s in range(self.args.seeds)]
 
     def materialize(self, ctx, prof, seed):
         case = ctx["case"]
@@ -171,7 +298,7 @@ class Evaluator:
         return path, f"{prof}/seed={seed}"
 
     def check(self, ctx, prof, seed):
-        if self.defects and not self.args.keep_going:
+        if self.stop_requested():
             return
         if time.monotonic() > self.deadline:
             return
@@ -217,22 +344,33 @@ class Evaluator:
 
     # -- driver -------------------------------------------------------------------
 
+    def _tier(self, pool, name, fn, jobs):
+        """Run one tier's jobs in parallel; stop early on a defect."""
+        self.tier = name
+        self.tiers_run.append(name)
+        futures = [pool.submit(fn, *j) for j in jobs]
+        results = []
+        for f in as_completed(futures):
+            if f.cancelled():
+                continue
+            results.append(f.result())
+            if self.stop_requested():
+                for g in futures:
+                    g.cancel()               # queued checks never start
+        return results
+
     def run(self, cases):
         workers = self.args.jobs or max(2, os.cpu_count() or 2)
         with ThreadPoolExecutor(workers) as pool:
-            ctxs = [c for c in pool.map(self.prepare, cases) if c]
-            futures = []
-            # interleave programs so a time-limited run still covers all of them
-            gens = [(ctx, self.datasets(ctx)) for ctx in ctxs]
-            while gens:
-                for ctx, g in list(gens):
-                    spec = next(g, None)
-                    if spec is None:
-                        gens.remove((ctx, g))
-                        continue
-                    futures.append(pool.submit(self.check, ctx, *spec))
-            for f in as_completed(futures):
-                f.result()
+            ctxs = [c for c in self._tier(pool, "optimizer", self.prepare, [(c,) for c in cases]) if c]
+            ctxs.sort(key=lambda c: (os.path.getsize(c["case"].program), c["case"].name))
+            if not self.stop_requested():
+                self._tier(pool, "static", self.static_check, [(c,) for c in ctxs])
+            for kind in DATA_TIERS:
+                if self.stop_requested() or time.monotonic() > self.deadline:
+                    break
+                jobs = [(ctx, prof, seed) for ctx in ctxs for prof, seed in self.datasets(ctx, kind)]
+                self._tier(pool, f"data:{kind}", self.check, jobs)
         return not self.defects
 
     def report(self, elapsed):
@@ -244,6 +382,7 @@ class Evaluator:
         print(f"checked {s['checked']} runs ({s.get('nonempty', 0)} with non-empty results), "
               f"skipped {s['skipped']} (original errored), "
               f"{len(self.defects)} defect(s), {elapsed:.1f}s", file=out)
+        print(f"tiers run: {' > '.join(self.tiers_run)}", file=out)
         for name, msg, data, opt in self.defects[:20]:
             print(f"DEFECT {name}: {msg}", file=out)
             if data:

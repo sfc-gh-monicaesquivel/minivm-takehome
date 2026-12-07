@@ -170,18 +170,40 @@ docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
   - `null` vs `0`: unequal;
   - a different number of duplicate rows: unequal.
 
-#### B5. CLI, budget and reporting
-- **Deliverable:** `./evaluate OPTIMIZER`:
-  - runs the corpus × datasets on a parallel worker pool;
-  - stops before 110 s;
-  - exits 1 on the first defect and 0 if none are found.
-- **DoD:** each defect report includes the program, the optimized program,
-  the seed, the profile, the dataset path and a row diff, enough to reproduce
-  it with a single `bin/minivm` command.
+#### B5. CLI, budget, tiers and reporting
+- **Deliverable:** `./evaluate OPTIMIZER`, which runs checks in **tiers, cheapest first**,
+  and **stops at the first tier that finds a defect** (unless `--keep-going`):
+
+  | Tier | What | Cost |
+  |---|---|---|
+  | optimizer | run the optimizer once per program, shortest programs first; crash, no output, >1 s (one retry), hang (killed at 3 s) | 1 process per program |
+  | static | optimized text parses, ends with its only `OUT`, same `OUT` column count as the original, no register read before it is set; confirmed with one minivm run so a parser gap can't cause a false alarm | no data runs |
+  | data:real | original vs optimized on `examples/data.json` | 1 dataset |
+  | data:empty → single → small → nulls → dupes → boundary → wide | generated datasets that satisfy the schema, one kind per tier, smallest first | 25 seeds each |
+
+  - Within a tier, checks run in parallel, shortest programs first; a tier finishes
+    before the next one starts.
+  - On the first defect, queued checks are cancelled and still-running optimizer
+    processes are killed (with their whole process group).
+  - Stops scheduling new tiers after the budget (default 100 s; the limit is 120 s).
+  - Exits 1 on a defect, 0 if none, 2 on usage errors.
+- **DoD:** each defect report names the tier, the program, the dataset kind and seed,
+  and gives a single `bin/minivm` command that reproduces it. The summary lists
+  the tiers that ran.
 - **Validation:**
-  - `time ./evaluate ./optimize` takes ≤ 120 s;
+  - `time ./evaluate ./optimize` takes ≤ 120 s (now about 48 s, all tiers run);
+  - `tests/test_evaluator_flow.py`:
+    - `static_problems` unit tests;
+    - the tiers are in cheapest-first order;
+    - a static defect stops before any data tier (`tiers run: optimizer > static`);
+    - a hanging optimizer is reported in < 6 s;
+    - `--keep-going` runs every tier;
   - a reported defect reproduces by rerunning the command in the report;
-  - `./evaluate cat` (the identity optimizer, through a small wrapper) exits 0.
+  - the identity optimizer exits 0.
+- **Status:** done. `hang` 9 s → 3 s, `slow` 13 s → 5 s; `garbage`, `inject_error` and
+  `drop_output_column` are caught at the static tier with no data runs.
+  Tradeoff: `drop_nullable_check` takes 1 s → 6 s, because its NULL data now runs
+  after the cheaper empty and single tiers.
 
 #### B6. Mutant self-test
 - **Deliverable:** one short script per mutant or control in `tests/mutants/NAME.py`

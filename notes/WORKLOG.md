@@ -93,3 +93,19 @@ Known limits / next
   `tests/mutants/NAME.py` (shared helpers in `_common.py`; `mutate.py` removed). Each reads a program
   from a file or stdin and prints the mutated version. `scripts/mutants.sh` loops over them and prints
   PASS/FAIL per script plus a total. Run: 25 passed, 0 failed (about 4 min). Not committed.
+
+## 2026-12-07: Session 1 (evaluator: cheapest-first tiers + early stop; NOT committed, awaiting review)
+- User asked how the evaluator checks cheapest-first and stops at the first failure. Honest answer: it only
+  partly did. The optimizer phase waited for every program (hang took 9 s), there were no static checks, and
+  dataset order put `small` before the cheaper `empty`/`single`.
+- Implemented tiers: optimizer > static > data:real > empty > single > small > nulls > dupes > boundary > wide.
+  Programs are ordered shortest first. On the first defect, queued checks are cancelled and running optimizer
+  process groups are killed. Defect messages carry the tier; the summary prints the tiers that ran.
+- The static tier (parse, single final OUT, OUT column count, use before set) is confirmed by one minivm run
+  before it is reported, so a gap in our parser can't cause a false positive.
+- Bugs found by the new tests: (1) a double kill raised PermissionError on macOS (killpg on a group that
+  was already reaped), so both kills now go through `_kill`, which ignores that; (2) `as_completed`
+  returns cancelled futures and `.result()` raised CancelledError, so they are skipped.
+- Results: identity 4,029 runs, 19 skips, 0 defects, 48 s. Mutant suite 25/25. Unit tests 26 pass;
+  flow tests ran 5 times in a row green.
+  Timings: hang 9->3 s, slow 13->5 s, drop_nullable_check 1->6 s (tradeoff of strict tiers).
