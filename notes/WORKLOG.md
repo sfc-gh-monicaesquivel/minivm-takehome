@@ -1,0 +1,21 @@
+# Work log
+
+## 2026-12-07: Session 1 (setup)
+- Read the one-pager PDF, docs/, and the placeholder `optimize` (`cat "$1"`) and `evaluate` (`exit 0`).
+- Baseline cycles on examples/data.json (rows, cycles):
+  q0001 4/13766, q0002 7/3617, q0003 12/8562, q0004 1/18442,
+  q0005 2/5518, q0006 30/6338, q0007 3/2596, q0008 3/1524.
+- Possible optimizations spotted in q0001: filter pushdown, dead-code/unused-column
+  removal, redundant `GE qty,1` check (if covered by `check`), sort postponement.
+- Decision: Python 3 standard library only, behind sh wrappers. No build step
+  and no binaries, and it runs on any reviewer machine.
+- Decision: build the evaluator (generate data that satisfies the constraints and
+  diff results via bin/minivm) before trying any risky rewrites.
+- Decision: the repo excludes bin/ and the PDF because the assignment forbids binaries.
+- Created git repo and private GitHub repo.
+
+## Next
+1. Parser/printer + dependency graph.
+2. Evaluator: data generator + result comparer + mutant optimizers for self-test.
+3. Benchmark script over examples/.
+4. Optimization passes, safest first.
