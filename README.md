@@ -6,9 +6,10 @@ program so it costs fewer cycles while returning the same results, and
 
 - `docs/`: the MiniVM spec that came with the assignment
 - `examples/`: the sample programs, data, schema and expected outputs
-- `optimize`: entry point (still the placeholder `cat "$1"`)
+- `optimize`: the optimizer (`src/minivm/optimizer.py`; rules in `src/minivm/passes/`)
 - `evaluate`: finds defects in any optimizer (see below)
-- `src/minivm/`: parser (`ir.py`), schema loader, order analysis (`order.py`), result comparer
+- `src/minivm/`: parser (`ir.py`), dependency model (`deps.py`), structural checks (`validate.py`),
+  size/type/cost estimates (`sizes.py`, `types.py`, `cost.py`), schema loader, order analysis (`order.py`), result comparer
   (`compare.py`), data generator (`datagen.py`), evaluator driver (`evaluator.py`)
 - `tests/`: unit tests, extra corpus programs (`tests/programs/`), one script per mutant/control (`tests/mutants/NAME.py`, reads a program from a file or stdin)
 - `scripts/mutants.sh`: runner; loops over `tests/mutants/*.py` and reports which checks passed
@@ -25,9 +26,12 @@ provided builds in `bin/`.
 
 ## Usage
 ```sh
-./evaluate ./optimize            # exit 0 = no defects found, 1 = defects (details on stderr)
+./evaluate ./optimize            # exit 0 = no defects found, 1 = defects; results table on stderr
 ./evaluate ./optimize -v --keep-going --seeds 50 --budget 110
 python3 -m unittest discover tests
+python3 scripts/bench.py         # results table: test, cycles, run times, factor per program
+python3 scripts/profile.py examples/programs/q0001.mini   # costliest instructions
+MINIVM_PASSES=dce,cse ./evaluate ./optimize              # test some rules on their own
 sh scripts/mutants.sh            # PASS/FAIL per mutant (must be caught) and control (must not be)
 sh scripts/mutants.sh drop_sort  # just one
 python3 tests/mutants/drop_sort.py < examples/programs/q0007.mini   # see a mutation

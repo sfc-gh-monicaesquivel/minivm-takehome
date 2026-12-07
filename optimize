@@ -1,3 +1,4 @@
 #!/bin/sh
 # ./optimize program.mini schema.json  ->  an equivalent MiniVM program
-cat "$1"
+here=$(cd "$(dirname "$0")" && pwd)
+PYTHONPATH="$here/src${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m minivm.optimizer "$@"

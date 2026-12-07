@@ -1,0 +1,341 @@
+"""Unit tests for the dependency model and each optimizer rule.
+
+Each rule is tested on small programs for (1) its intended rewrite and
+(2) the cases where it must NOT fire. Behavior is checked by running the
+original and the rewritten program through bin/minivm on several table sets
+and comparing them with the evaluator's rules (compare.py / order.py).
+"""
+import json
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from minivm import compare, deps, ir, order  # noqa: E402
+from minivm.optimizer import optimize  # noqa: E402
+from minivm.schema import Schema  # noqa: E402
+from minivm.validate import static_problems  # noqa: E402
+
+MINIVM = os.path.join(ROOT, "bin", "minivm")
+SCHEMA_PATH = os.path.join(ROOT, "examples", "schema.json")
+DATA_PATH = os.path.join(ROOT, "examples", "data.json")
+
+T = {"t": {"columns": [{"name": "k", "type": "INT"}, {"name": "v", "type": "STR"},
+                       {"name": "x", "type": "NUM"}],
+           "rows": [[2, "a", "1.5"], [1, "b", None], [2, "c", "0"], [None, "d", "7.25"],
+                    [1, "e", "-2"], [3, "ab ", "10"]]}}
+
+
+def run(text, tables):
+    with tempfile.TemporaryDirectory() as d:
+        p, t = os.path.join(d, "p.mini"), os.path.join(d, "t.json")
+        Path(p).write_text(text)
+        Path(t).write_text(json.dumps(tables) if isinstance(tables, dict) else Path(tables).read_text())
+        r = subprocess.run([MINIVM, p, t], capture_output=True, text=True)
+        return (json.loads(r.stdout), None) if r.returncode == 0 else (None, r.stderr)
+
+
+def text_of(prog):
+    return prog if isinstance(prog, str) else ir.render(prog)
+
+
+class Behaves(unittest.TestCase):
+    """Helpers: assert that a rewrite is equivalent and cheaper on given data."""
+
+    def assertEquivalent(self, orig, new, tables=T):
+        orig, new = text_of(orig), text_of(new)
+        self.assertEqual(static_problems(new, len(ir.parse(orig)[-1].args)), [], new)
+        info = order.instrument(orig)
+        o, oerr = run(info.program, tables)
+        if o is None:
+            return                                         # original errors: anything goes
+        n, nerr = run(new, tables)
+        self.assertIsNotNone(n, f"rewrite errors where the original doesn't: {nerr}\n{new}")
+        ranks = [r[info.ncols] for r in o["rows"]] if info.ordered else None
+        diff = compare.compare(o, n, info.ordered, info.cut, info.ncols, ranks)
+        self.assertIsNone(diff, f"{diff}\n--- original\n{orig}--- rewrite\n{new}")
+
+    def cycles(self, text, tables=T):
+        res, err = run(text_of(text), tables)
+        self.assertIsNotNone(res, err)
+        return res["cycles"]
+
+
+class DependencyModel(Behaves):
+    def test_ssa_renames_overwritten_registers(self):
+        prog = ir.parse("LOAD a, t.k\nADD a, a, 1\nGT m, a, 2\nOUT a, m\n")
+        ssa = deps.to_ssa(prog)
+        defined = [deps.dests(i) for i in ssa[:-1]]
+        self.assertEqual(len({d[0] for d in defined}), 3, ir.render(ssa))
+        self.assertEqual(ssa[1].args[1], "a")             # ADD reads the first a
+        self.assertEqual(ssa[-1].args[0], ssa[1].args[0])  # OUT reads the second
+        self.assertEquivalent(ir.render(prog), ssa)
+
+    def test_ssa_sort_keys_and_join_same_register(self):
+        src = ("LOAD k, t.k\nLOAD k, t.k\nSORT p, k DESC NL\nGATHER k, k, p\n"
+               "HJOIN j, j, k, k\nGATHER v, k, j\nOUT v\n")
+        ssa = deps.to_ssa(ir.parse(src))
+        self.assertEqual(ssa[4].args[0], ssa[4].args[1])  # li == ri stays one register
+        self.assertEquivalent(src, ssa)
+
+    def test_live_set(self):
+        prog = deps.to_ssa(ir.parse("LOAD a, t.k\nLOAD b, t.v\nUPPER u, b\nOUT a\n"))
+        self.assertEqual(deps.Graph(prog).live(), {0, 3})
+
+    def test_examples_round_trip_through_ssa(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            ssa = deps.to_ssa(ir.parse(src))
+            a, _ = run(src, DATA_PATH)
+            b, _ = run(ir.render(ssa), DATA_PATH)
+            self.assertEqual(a, b, name)                   # same rows, same cycles
+
+
+class DeadCode(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["dce"])
+
+    def test_removes_unused(self):
+        src = "LOAD a, t.k\nLOAD b, t.v\nUPPER u, b\nLEN n, u\nOUT a\n"
+        new = self.opt(src)
+        self.assertEqual(new, "LOAD a, t.k\nOUT a\n")
+        self.assertEquivalent(src, new)
+        self.assertLess(self.cycles(new), self.cycles(src))
+
+    def test_keeps_everything_that_reaches_out(self):
+        src = "LOAD k, t.k\nGT m, k, 1\nIDX i, m\nLOAD v, t.v\nGATHER w, v, i\nOUT w\n"
+        self.assertEqual(self.opt(src), ir.render(ir.parse(src)))
+
+    def test_overwritten_register_old_value_dead(self):
+        # the first `a` is overwritten before any use: its LOAD is dead
+        src = "LOAD a, t.v\nLOAD a, t.k\nOUT a\n"
+        new = self.opt(src)
+        self.assertEqual(len(ir.parse(new)), 2)
+        self.assertEquivalent(src, new)
+
+    def test_unused_error_may_be_removed(self):
+        # DIV by zero errors in the original, so anything goes; removing it is fine
+        src = "LOAD k, t.k\nDIV z, 1, 0\nOUT k\n"
+        self.assertNotIn("DIV", self.opt(src))
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+            self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
+class CommonSubexpressions(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["cse", "dce"])
+
+    def test_duplicate_load_and_gather(self):
+        src = ("LOAD a, t.k\nLOAD b, T.K\nGT m, a, 1\nIDX i, m\n"
+               "GATHER x, a, i\nGATHER y, b, i\nOUT x, y\n")
+        new = self.opt(src)
+        self.assertEqual(sum(i.op == "LOAD" for i in ir.parse(new)), 1, new)
+        self.assertEqual(sum(i.op == "GATHER" for i in ir.parse(new)), 1, new)
+        self.assertEquivalent(src, new)
+        self.assertLess(self.cycles(new), self.cycles(src))
+
+    def test_symmetric_operands(self):
+        src = "LOAD a, t.k\nLOAD b, t.x\nADD s, a, b\nADD r, b, a\nOUT s, r\n"
+        new = self.opt(src)
+        self.assertEqual(sum(i.op == "ADD" for i in ir.parse(new)), 1, new)
+        self.assertEquivalent(src, new)
+
+    def test_must_not_merge(self):
+        cases = [
+            "LOAD a, t.k\nGT m, a, 1\nGT n, a, 2\nOUT m, n\n",            # different literal
+            "LOAD a, t.k\nSUB m, a, 1\nSUB n, 1, a\nOUT m, n\n",          # not symmetric
+            "LOAD a, t.x\nADD m, a, 1.0\nADD n, a, 1.00\nOUT m, n\n",     # different scale
+            "LOAD a, t.k\nSORT p, a ASC NF\nSORT q, a ASC NL\nOUT p, q\n",  # different NULL order
+            "LOAD a, t.k\nHJOIN l, r, a, a\nHJOIN j, j, a, a\nOUT l, j\n",  # li == ri differs
+            "LOAD a, t.k\nHJOIN l, r, a, a\nHJOIN l2, r2, a, a, NULLEQ\nOUT l, l2\n",
+        ]
+        for src in cases:
+            new = self.opt(src)
+            self.assertEqual(len(ir.parse(new)), len(ir.parse(src)), f"merged wrongly:\n{new}")
+            self.assertEquivalent(src, new)
+
+    def test_overwritten_registers_are_not_confused(self):
+        # q0002 reuses t19_f; same text, different values
+        src = "LOAD a, t.k\nGT f, a, 1\nLOAD a, t.x\nGT g, a, 1\nOUT f, g\n"
+        new = self.opt(src)
+        self.assertEqual(sum(i.op == "GT" for i in ir.parse(new)), 2, new)
+        self.assertEquivalent(src, new)
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+            self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
+class GatherFolding(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["gather_fold", "dce"])
+
+    SRC = ("LOAD k, t.k\nLOAD v, t.v\nLOAD x, t.x\n"
+           "SORT p, k DESC NL\nGATHER k1, k, p\nGATHER v1, v, p\nGATHER x1, x, p\n"
+           "GT m, k1, 1\nIDX i, m\nGATHER k2, k1, i\nGATHER v2, v1, i\nGATHER x2, x1, i\nOUT k2, v2, x2\n")
+
+    def test_chain_folded_and_cheaper(self):
+        new = self.opt(self.SRC)
+        prog = ir.parse(new)
+        # k1 is still needed for the filter; v1 and x1 are folded away
+        self.assertEqual(sum(i.op == "GATHER" for i in prog), 5, new)
+        self.assertEquivalent(self.SRC, new)
+        self.assertLess(self.cycles(new), self.cycles(self.SRC))
+
+    def test_three_level_chain(self):
+        src = ("LOAD k, t.k\nLOAD v, t.v\nIOTA a, k\nSLICE b, a, 4\nSORT c, b DESC NF\n"
+               "GATHER v1, v, a\nGATHER v2, v1, b\nGATHER v3, v2, c\n"
+               "GATHER k1, k, a\nGATHER k2, k1, b\nGATHER k3, k2, c\nOUT v3, k3\n")
+        new = self.opt(src)
+        self.assertEquivalent(src, new)
+        self.assertLess(self.cycles(new), self.cycles(src))
+
+    def test_single_column_not_folded_when_not_worth_it(self):
+        src = "LOAD v, t.v\nIOTA a, v\nGATHER v1, v, a\nSLICE b, a, 2\nGATHER v2, v1, b\nOUT v2\n"
+        new = self.opt(src)
+        self.assertEquivalent(src, new)
+        self.assertLessEqual(self.cycles(new), self.cycles(src))
+
+    def test_out_of_range_still_errors_when_original_does(self):
+        # j indexes past the end of s: the original errors, so the rewrite may do anything,
+        # but on valid data the rewrite must not start failing
+        src = ("LOAD k, t.k\nLOAD v, t.v\nIDX i, k\nGATHER a, v, i\nGATHER b, k, i\n"
+               "IOTA j, k\nGATHER a2, a, j\nGATHER b2, b, j\nOUT a2, b2\n")
+        new = self.opt(src)
+        self.assertEquivalent(src, new)                 # skipped if the original errors
+        tables = {"t": {"columns": T["t"]["columns"], "rows": []}}
+        self.assertEquivalent(src, new, tables)          # empty table: valid, must agree
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+            self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
+class Sinking(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["sink", "cse2", "dce2"])
+
+    def test_string_work_moves_after_filter(self):
+        src = ("LOAD v, orders.o_note\nLOAD st, orders.o_status\nLOAD a, orders.o_amt\n"
+               "NVL n, v, ''\nCAT c, n, ' / '\nCAT c2, c, st\nUPPER u, c2\n"
+               "GT m, a, 800\nIDX i, m\nGATHER o, u, i\nOUT o\n")
+        new = self.opt(src)
+        prog = ir.parse(new)
+        idx_pos = next(k for k, x in enumerate(prog) if x.op == "IDX")
+        cat_pos = [k for k, x in enumerate(prog) if x.op == "CAT"]
+        self.assertTrue(all(k > idx_pos for k in cat_pos), new)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+    def test_not_sunk_when_value_used_unfiltered(self):
+        # u is also output in full, so computing it once on all rows is cheaper
+        src = ("LOAD v, t.v\nLOAD k, t.k\nUPPER u, v\nGT m, k, 1\nIDX i, m\n"
+               "GATHER o, u, i\nOUT u\n")
+        new = self.opt(src)
+        self.assertEqual(sum(x.op == "UPPER" for x in ir.parse(new)), 1, new)
+        self.assertEquivalent(src, new)
+
+    def test_no_new_errors(self):
+        # DIV fails on the row with x = 0, which the filter removes: the original
+        # divides every row and fails; the rewrite would only divide kept rows.
+        # Anything goes when the original fails, but on data where it succeeds
+        # both must agree.
+        src = ("LOAD x, t.x\nLOAD k, t.k\nDIV q, 10, x\nGT m, k, 1\nIDX i, m\n"
+               "GATHER o, q, i\nOUT o\n")
+        new = self.opt(src)
+        self.assertEquivalent(src, new)
+        ok = {"t": {"columns": T["t"]["columns"], "rows": [[2, "a", "4"], [1, "b", None], [3, "c", "-5"]]}}
+        self.assertEquivalent(src, new, ok)
+
+    def test_gather_by_itself_left_alone(self):
+        src = "LOAD k, t.k\nIOTA p, k\nADD s, p, 0\nGATHER o, s, s\nOUT o\n"
+        new = self.opt(src)
+        self.assertEquivalent(src, new)
+
+    def test_through_join_and_sort(self):
+        src = ("LOAD lp, lines.l_prod\nLOAD pid, products.p_id\nLOAD pn, products.p_name\n"
+               "UPPER up, pn\nCAT lab, up, ' (product)'\nHJOIN li, ri, lp, pid\nGATHER g, lab, ri\n"
+               "TOPK t, 3, g ASC NF\nGATHER o, g, t\nOUT o\n")
+        new = self.opt(src)
+        self.assertEquivalent(src, new, DATA_PATH)
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+
+
+class Driver(unittest.TestCase):
+    def test_invalid_input_is_returned_unchanged(self):
+        for src in ("LOAD a, t.k\n", "garbage here\n", "OUT x\n"):
+            self.assertEqual(optimize(src, None), src)
+
+    def test_failing_pass_is_skipped(self):
+        from minivm import passes
+        saved = list(passes.PIPELINE)
+        try:
+            passes.PIPELINE[:] = [("boom", lambda p, s: 1 / 0),
+                                  ("bad", lambda p, s: p[:-1])] + saved
+            src = "LOAD a, t.k\nLOAD b, t.v\nOUT a\n"
+            self.assertEqual(optimize(src, None, passes=["boom", "bad", "dce"]), "LOAD a, t.k\nOUT a\n")
+        finally:
+            passes.PIPELINE[:] = saved
+
+    def test_time_limit_on_20000_instructions(self):
+        """Worst cases for the 1 s limit: everything live and rewritable, and mostly dead."""
+        import time
+        chain = ["LOAD v, orders.o_note", "LOAD a, orders.o_amt", "GT m, a, 100", "IDX i, m",
+                 "IOTA j, i", "GATHER x0, v, j"]
+        k = 0
+        while len(chain) < 19995:
+            k += 1
+            chain += [f"UPPER u{k}, x{k-1}", f"GATHER x{k}, u{k}, j"]
+        chain.append(f"OUT x{k}")
+        body = [l for l in Path(os.path.join(ROOT, "examples", "programs", "q0001.mini")).read_text().splitlines(True)
+                if l.strip() and not l.lstrip().startswith(";")]
+        dead = []
+        for n in range(19900 // len(body)):
+            dead += [l.replace(" r", f" b{n}r").replace(",r", f",b{n}r") for l in body[:-1]]
+        dead.append(body[-1].replace(" r", f" b{n}r").replace(",r", f",b{n}r"))
+        with tempfile.TemporaryDirectory() as d:
+            for name, lines in (("chain", chain), ("dead", dead)):
+                p = os.path.join(d, name + ".mini")
+                with open(p, "w") as f:
+                    f.write("\n".join(l.rstrip("\n") for l in lines) + "\n")
+                t0 = time.monotonic()
+                r = subprocess.run([os.path.join(ROOT, "optimize"), p, SCHEMA_PATH],
+                                   capture_output=True, text=True)
+                secs = time.monotonic() - t0
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertLess(secs, 1.0, f"{name}: {secs:.2f}s")
+                self.assertEqual(static_problems(r.stdout, len(ir.parse(lines[-1])[0].args)), [])
+
+    def test_cli(self):
+        prog = os.path.join(ROOT, "examples", "programs", "q0001.mini")
+        r = subprocess.run([os.path.join(ROOT, "optimize"), prog, SCHEMA_PATH],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(static_problems(r.stdout, 4), [])
+        r = subprocess.run([os.path.join(ROOT, "optimize")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

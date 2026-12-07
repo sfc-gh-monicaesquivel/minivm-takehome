@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import os
 import subprocess
 import sys
@@ -16,8 +17,8 @@ MINIVM = os.path.join(ROOT, "bin", "minivm")
 def run(text, tables):
     with tempfile.TemporaryDirectory() as d:
         p, t = os.path.join(d, "p.mini"), os.path.join(d, "t.json")
-        open(p, "w").write(text)
-        open(t, "w").write(json.dumps(tables))
+        Path(p).write_text(text)
+        Path(t).write_text(json.dumps(tables))
         r = subprocess.run([MINIVM, p, t], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         return json.loads(r.stdout)
@@ -133,12 +134,12 @@ class OrderRules(unittest.TestCase):
         self.assertFalse(order.instrument(orig).ordered)
 
     def test_examples_instrument_and_run(self):
-        data = json.load(open(os.path.join(ROOT, "examples", "data.json")))
+        data = json.loads(Path(os.path.join(ROOT, "examples", "data.json")).read_text())
         for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
-            text = open(os.path.join(ROOT, "examples", "programs", name)).read()
+            text = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
             info = order.instrument(text)
             res = run(info.program, data)
-            exp = json.load(open(os.path.join(ROOT, "examples", "expected", name[:-5] + ".json")))
+            exp = json.loads(Path(os.path.join(ROOT, "examples", "expected", name[:-5] + ".json")).read_text())
             self.assertEqual([r[:info.ncols] for r in res["rows"]], exp["rows"], name)
 
 
@@ -153,7 +154,7 @@ class Parser(unittest.TestCase):
         for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
             src = os.path.join(ROOT, "examples", "programs", name)
             with tempfile.NamedTemporaryFile("w", suffix=".mini", delete=False) as f:
-                f.write(ir.render(ir.parse(open(src).read())))
+                f.write(ir.render(ir.parse(Path(src).read_text())))
             a = subprocess.run([MINIVM, src, data], capture_output=True, text=True).stdout
             b = subprocess.run([MINIVM, f.name, data], capture_output=True, text=True).stdout
             os.unlink(f.name)

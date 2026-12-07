@@ -200,6 +200,12 @@ docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
     - `--keep-going` runs every tier;
   - a reported defect reproduces by rerunning the command in the report;
   - the identity optimizer exits 0.
+- **Results table** (`src/minivm/report.py`, shared with `scripts/bench.py`): one row per
+  program with test (PASS / FAIL (tier) / stopped / partial), runs (+ skips), original and
+  optimized cycles, original and optimized minivm run time (median of 3, measured one at a time
+  after the checks), cycles factor and optimizer time, plus a summary line (geometric mean,
+  min, max). On the example data, run time is dominated by process start-up (~6 ms), so cycles
+  are the meaningful measure.
 - **Status:** done. `hang` 9 s → 3 s, `slow` 13 s → 5 s; `garbage`, `inject_error` and
   `drop_output_column` are caught at the static tier with no data runs.
   Tradeoff: `drop_nullable_check` takes 1 s → 6 s, because its NULL data now runs
@@ -258,72 +264,98 @@ docs/PLAN.md, notes/WORKLOG.md, notes/AI_USAGE.md, ai-sessions/
 ### C. Benchmark tooling
 
 #### C1. Benchmark script
-- **Deliverable:** `scripts/bench.sh`, printing for each program: original
-  cycles, optimized cycles, speed-up, rows-match, and optimizer time.
-- **DoD:** exits non-zero on any row mismatch or any optimizer time > 1 s.
-- **Validation:**
-  - with the identity optimizer, the table shows 1.00× everywhere and the
-    cycles equal those in `examples/expected/*.json`;
-  - injecting a mutant makes it fail.
+- **Deliverable:** `scripts/bench.py [OPTIMIZER]`. Prints the same results
+  table as `./evaluate` (test, cycles, run times, factor, optimizer time) for
+  each program. The test is PASS only if three checks hold: **struct** (passes `validate.py`), **rows** (same results on
+  `examples/data.json` under the evaluator's rules) and **perf** (cycles no
+  higher than the original's, optimizer ≤ 1 s). It ends with the
+  geometric-mean speed-up. `scripts/profile.py program.mini` shows which
+  instructions cost the most, which is how the rules below were chosen.
+- **DoD:** exits non-zero on any failed check.
+- **Validation:** with the identity optimizer it shows 1.00× everywhere, and the
+  cycles equal `examples/expected/*.json`.
+- **Status:** done.
 
 #### C2. Results log
-- **Deliverable:** the bench table pasted into `notes/WORKLOG.md` after each
-  pass is added.
+- **Deliverable:** the bench result in `notes/WORKLOG.md` after each pass is added.
 - **DoD:** a before/after entry for every pass.
-- **Validation:** part of the review in E4.
+- **Status:** done for D1–D4.
 
 ### D. Optimization passes (safest first)
 
+**Architecture** (`src/minivm/`):
+- `deps.py`: the **dependency model**. The program is put in SSA form (every
+  overwritten register gets its own name), then `Graph` gives each register's
+  defining instruction, its users, and the set of instructions that reach `OUT`.
+- `optimizer.py`: the pipeline. It validates the structure after **every**
+  pass (`validate.py`) and discards any pass that raises or produces an invalid
+  program. It runs a pass only if the slowest pass so far still fits in the
+  0.5 s budget, and prints the original if anything fails.
+- `sizes.py`, `types.py`, `cost.py`: estimated row counts (from stats; joins
+  as `|L|·|R| / distinct(key)`), column types, and per-instruction cycles
+  (docs/cycles.md). They are used **only** to decide whether a rewrite pays
+  off, never whether it is correct.
+
 **Every pass must:**
-- (a) have unit tests on small IR fragments;
-- (b) keep G1–G5 passing;
-- (c) show a non-negative cycle change on all examples;
-- (d) be switchable on and off with `MINIVM_PASSES=...`, so a single pass can
-  be tested on its own with `./evaluate`.
+- (a) have unit tests for the intended rewrite **and** for cases where it must not fire;
+- (b) keep **structure** (validate.py), **behavior** (`./evaluate` 0 defects) and
+  **performance** (bench: no program slower, optimizer < 1 s, including
+  20,000-instruction stress programs);
+- (c) be switchable on and off with `MINIVM_PASSES=...`.
 
-#### D1. Dead-code elimination
-- **Deliverable:** `passes/dce.py`. Works backward from `OUT` and drops
-  instructions whose results are never used.
-- **DoD:**
-  - never removes an instruction that can error, unless every input it could
-    fail on is also guaranteed by instructions that are kept;
-  - simplest rule: keep any instruction that can error;
-  - renumbers registers so the output is tidy.
-- **Validation:**
-  - unit test: unused `GATHER`s are removed; an unused `DIV` (can error on
-    zero) is kept;
-  - q0001's unused gathers are gone;
-  - `./evaluate` passes with only this pass enabled.
+**One safety rule used throughout:** removing an instruction can never create
+an error, because if it would have failed, the original fails and anything
+goes. *Moving* work onto rows the original never computed could create one, so
+every pass below only evaluates operations on rows the original also evaluated.
 
-#### D2. Common-subexpression elimination and duplicate LOADs
-- **Deliverable:** `passes/cse.py`.
-- **DoD:** identical `(op, inputs, literals)` are computed once; output
-  registers are not reused in a way that changes meaning.
-- **Validation:**
-  - unit test: two identical `LOAD`s become one;
-  - two `GT`s with different literals stay separate;
-  - `./evaluate` passes.
+#### D1. Dead-code elimination (done)
+- **Deliverable:** `passes/dce.py`: keep only instructions in `Graph.live()`.
+- **Change from the earlier plan:** that plan said to keep any unused
+  instruction that can error. That isn't needed: removing it can only remove an
+  error, and when the original errors anything goes. So every unused
+  instruction is removed.
+- **Validation:** unit tests (unused removed, live kept, overwritten register,
+  unused `DIV 1, 0` removed); `./evaluate` 0 defects.
+- **Result:** geometric mean 1.06×; q0004 1.36×.
 
-#### D3. GATHER folding
-- **Deliverable:** `passes/gather_fold.py`.
-  `GATHER(GATHER(x,i),j)` becomes `GATHER(x, GATHER(i,j))`.
-- **DoD:** an index gathered once is reused across all columns; applied only
-  when the estimated cost goes down.
-- **Validation:**
-  - unit test on a 3-level gather chain;
-  - check that NULL and out-of-range behavior is unchanged
-    (per `docs/instructions/columns.md`);
-  - `./evaluate` passes.
+#### D2. Common-subexpression elimination (done)
+- **Deliverable:** `passes/cse.py`: the same `(op, operands)` in SSA form is
+  computed once. Symmetric ops (`ADD`, `MUL`, `EQ`, `NE`, `IS`, `AND`, `OR`)
+  compare operands as sets; table and column names case-insensitively.
+- **Must not merge:** different literals or literal scales (`1.0` vs `1.00`), a
+  different sort direction or NULL placement, `NULLEQ` vs not, or a
+  `HJOIN j, j, ...` (right positions only) with a two-output join.
+- **Validation:** unit tests for each of those cases and for overwritten
+  registers; `./evaluate` 0 defects.
+- **Result:** q0003 1.01× → 1.09×.
 
-#### D4. Late materialization
-- **Deliverable:** `passes/late_mat.py`. Carries row indexes through filters
-  and joins, and gathers only the columns that are needed, as late as possible.
-- **DoD:** each output column is gathered from its base `LOAD` with a single
-  composed index.
-- **Validation:**
-  - in q0001, the number of `GATHER`s goes down while results match;
-  - `./evaluate` passes;
-  - the bench table shows a lower cycle count on the join-heavy examples.
+#### D3. GATHER folding (done)
+- **Deliverable:** `passes/gather_fold.py`. `GATHER(GATHER(x,i),j)` becomes
+  `GATHER(x, GATHER(i,j))`; the composed index is shared by every column with
+  the same `(i, j)`. Applied only when the estimated saving is positive.
+- **Correctness:** `GATHER i, j` checks `j` against `len(i)`, the same check the
+  original's second gather makes.
+- **Validation:** unit tests (2- and 3-level chains, a single column not worth
+  folding, out-of-range data); `./evaluate` 0 defects.
+- **Result:** geometric mean 1.08×; q0004 1.51×, q0005 1.24×.
+- **Bugs found by the bench before the evaluator ran:** two composed indexes
+  got the same fresh name, giving wrong results on 3 examples; and join sizes
+  were badly underestimated, so folding made 3 programs slower. Both fixed.
+
+#### D4. Sink element-wise work past gathers (done; replaces "late materialization")
+- **Deliverable:** `passes/sink.py`. `GATHER(F(a, b), i)` becomes
+  `F(GATHER(a, i), GATHER(b, i))` when every user of `F`'s result is such a
+  gather, and the cost model says it's cheaper. Followed by CSE and DCE.
+- **Correctness:** `F` is element-wise, so it commutes with selecting rows.
+  `F` then runs only on rows the original computed it on, so it can't add an
+  error. A gather by its own result (`GATHER d, s, s`) is left alone.
+- **Validation:** unit tests (string work moves after the filter; not sunk
+  when the full value is also used; a `DIV` that errors only on filtered rows;
+  through a join and `TOPK`); `./evaluate` 0 defects.
+- **Result:** geometric mean 1.19×; **q0001 3.05×, q0007 2.70×**, t07 1.46×.
+- Why it replaced late materialization: the profile showed q0001 and q0007
+  spend half their cycles on string formatting of every row before a filter.
+  D3 + D4 together give the "materialize late" effect for these programs.
 
 #### D5. Constraint-based simplification
 - **Deliverable:** `passes/constraints.py`.

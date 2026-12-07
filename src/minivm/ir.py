@@ -33,6 +33,9 @@ class Instr:
 
 
 def _strip_comment(line: str):
+    if "'" not in line:                     # fast path: no string literal
+        body, _, comment = line.partition(";")
+        return body, comment
     in_str = False
     i = 0
     while i < len(line):
@@ -49,6 +52,11 @@ def _strip_comment(line: str):
 
 
 def _split_operands(text: str, lineno: int) -> List[str]:
+    if "'" not in text:                     # fast path: no string literal
+        out = [o.strip() for o in text.split(",")]
+        if any(o == "" for o in out):
+            raise ParseError(f"line {lineno}: empty operand")
+        return out
     out, cur, in_str, i = [], [], False, 0
     while i < len(text):
         ch = text[i]

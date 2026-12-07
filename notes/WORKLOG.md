@@ -109,3 +109,71 @@ Known limits / next
 - Results: identity 4,029 runs, 19 skips, 0 defects, 48 s. Mutant suite 25/25. Unit tests 26 pass;
   flow tests ran 5 times in a row green.
   Timings: hang 9->3 s, slow 13->5 s, drop_nullable_check 1->6 s (tradeoff of strict tiers).
+
+## 2026-12-07: Session 1 (optimizer D1-D4; NOT committed, awaiting review)
+User asked for a dependency model per instruction, rule-by-rule implementation, and structural,
+behavioral and performance correctness for every rule.
+
+Approach
+- Profiled every example first (`scripts/profile.py`: cycles per instruction from program prefixes).
+  Findings: q0001/q0007 spend about 50% of cycles on string formatting (CAT/LEFT/UPPER) of all rows
+  before a filter; every example has unused loads and gathers; q0002/q0003 have duplicates;
+  q0002/q0003/q0006 have row-squared self-joins (not addressed yet).
+- Dependency model (`deps.py`): SSA renaming first, because registers are overwritten (q0002 `t19_f`,
+  q0007 `r39`), then def/users/liveness by name. Operand roles cover sort keys, both join outputs and
+  `HJOIN j, j` (one register).
+- Driver (`optimizer.py`): structure validated after every pass (shared `validate.py`, also used by
+  the evaluator's static tier); a pass that raises or emits an invalid program is discarded; predictive
+  time budget (a pass runs only if the slowest pass so far still fits in 0.5 s); the original is
+  printed on any failure. `MINIVM_PASSES` selects passes; `MINIVM_DEBUG` logs discarded passes.
+- `scripts/bench.py`: struct / rows / perf check per program plus the geometric mean.
+
+Rule by rule (bench on examples/data.json; all rows ok and no program slower at every step;
+./evaluate 0 defects over 4,029 runs after each rule)
+| step | geo-mean | notable |
+|---|---|---|
+| D1 dce | 1.06x | q0004 1.36x |
+| + D2 cse | 1.06x | q0003 1.01 -> 1.09x |
+| + D3 gather_fold | 1.08x | q0004 1.51x, q0005 1.24x |
+| + D4 sink | 1.19x | q0001 3.05x, q0007 2.70x, t07 1.46x |
+
+Bugs caught before they could ship
+- gather_fold: fresh names were not tracked within a pass, so two composed indexes were both `__c0`;
+  the bench showed wrong rows on q0001/q0004/q0005 (out-of-range GATHER). Fixed with a shared `Names`.
+- gather_fold: join sizes were estimated as max(|L|,|R|); self-joins are much larger, so folding made
+  t08/q0006/q0007 slower. Now |L|*|R|/distinct(key), with key columns traced back to stats.
+- cse: `HJOIN j, j, ...` (right positions only) could have merged with a two-output join; kept distinct.
+- sink: `GATHER d, s, s` would have left its index undefined; skipped.
+
+Performance of the optimizer itself
+- 20,000-instruction stress programs: an all-live chain of sinkable UPPER/GATHER pairs first took
+  0.78 s, too close to the limit. Added fast paths in the parser for lines without strings, cached
+  operand roles, an in-pass deadline, and the predictive per-pass budget: now 0.54-0.56 s. The
+  mostly-dead variant (q0001 repeated) takes 0.23 s. Both are unit tests.
+
+Departures from docs/PLAN.md (written into the plan)
+- D1: the plan said keep unused instructions that can error. Not needed: removing one can only remove
+  an error, and when the original errors anything goes.
+- D4: built "sink element-wise work past gathers" instead of general late materialization; the profile
+  showed that's where the cycles were, and D3+D4 give the same effect on these programs.
+
+Results: 55 unit tests pass; mutant suite 25/25; ./evaluate ./optimize 0 defects, 79 s on a machine
+with load average ~6 from management agents (limit 120 s; the 100 s budget guards it).
+Shell note: the persistent tool shell got stuck in an unclosed-quote state after a grep with backticks;
+the rest of this session's commands ran in background shells.
+- User reported many `ResourceWarning: unclosed file` lines from the tests. Cause: 18 places in tests/ and
+  scripts/ read or wrote files with `open(p).read()` / `open(p, "w").write(...)` without closing them.
+  src/minivm/ was already clean. I had been running the tests with `-W ignore`, which hid the warnings;
+  I should not have suppressed them. All replaced with pathlib `read_text()` / `write_text()`, which close the
+  file. Verified: `python3 -m unittest discover tests` (default warnings) shows 0 ResourceWarnings, 55 tests OK;
+  scripts/profile.py and scripts/bench.py are clean with `-W error::ResourceWarning`; bench unchanged (1.19x).
+- Results table (user request): `src/minivm/report.py` renders one row per program with test, runs (+skips),
+  original and optimized cycles, original and optimized run time (median of 3 minivm runs, measured
+  sequentially after the parallel checks so contention doesn't distort them), cycles factor and optimizer ms,
+  plus a summary (geometric mean / min / max factor, total run time). Used by both ./evaluate (stderr) and
+  scripts/bench.py. ./optimize's stdout stays the program only, as the assignment requires.
+  Test values: PASS, FAIL (tier), stopped (a defect elsewhere ended the run), partial (budget ran out).
+  Cycles are now recorded for a FAIL too (e.g. gt_to_ge on q0002: 3,617 -> 23,209, 0.16x).
+  Observation: on the example data, run time is ~6-7 ms for both versions (process start-up dominates;
+  tables are <= 86 rows), so cycles are the meaningful measure; the time columns show nothing got slower.
+  Kept output lines that scripts and tests parse ("checked ... skipped N", "tiers run:", "DEFECT").

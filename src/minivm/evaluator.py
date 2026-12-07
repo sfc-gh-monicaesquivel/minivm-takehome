@@ -33,7 +33,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import compare, datagen, ir, order
+from . import compare, datagen, ir, order, report
 from .schema import Schema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -148,30 +148,7 @@ def run_optimizer(optimizer, program, schema, procs, timeout=OPT_TIME_LIMIT):
     raise Defect(f"optimizer took {best[1]:.2f}s (limit {timeout:.0f}s)")
 
 
-def static_problems(text, ncols):
-    """Problems visible without running the program (empty list if none)."""
-    try:
-        prog = ir.parse(text)
-    except ir.ParseError as e:
-        return [f"does not parse: {e}"]
-    if not prog:
-        return ["no instructions"]
-    problems = []
-    outs = [k for k, i in enumerate(prog) if i.op == "OUT"]
-    if outs != [len(prog) - 1]:
-        problems.append("must end with its only OUT")
-    elif ncols is not None and len(prog[-1].args) != ncols:
-        problems.append(f"OUT has {len(prog[-1].args)} columns, the original has {ncols}")
-    defined = set()
-    for ins in prog:
-        for r in ir.sources(ins):
-            if r not in defined:
-                problems.append(f"line {ins.line}: {ins.op} reads {r} before it is set")
-                break
-        defined.update(ir.dests(ins))
-        if len(problems) > 2:
-            break
-    return problems
+from .validate import static_problems  # noqa: E402  (shared with the optimizer)
 
 
 # Dataset kinds, cheapest first: one data tier each.
@@ -207,6 +184,7 @@ class Evaluator:
         self.lock = threading.Lock()
         self.stats = {"checked": 0, "skipped": 0, "instr_fallback": 0}
         self.cycles = []
+        self.rows = {}                       # program name -> report.Row
         self.procs = Procs()
         self.tier = "optimizer"
         self.tiers_run = []
@@ -218,6 +196,9 @@ class Evaluator:
     def defect(self, case, msg, data_path=None, opt_path=None):
         with self.lock:
             self.defects.append((case.name, f"[tier {self.tier}] {msg}", data_path, opt_path))
+            row = self.rows.get(case.name)
+            if row is not None and row.status != "FAIL":
+                row.fail(self.tier)
 
     def stop_requested(self):
         return bool(self.defects) and not self.args.keep_going
@@ -254,6 +235,7 @@ class Evaluator:
             self.log(f"{case.name}: order analysis failed ({e}); comparing as multiset")
         self.log(f"{case.name}: optimized in {elapsed:.2f}s; "
                  f"order {'specified' if info and info.ordered else 'free'}")
+        self.rows[case.name].optimizer_ms = elapsed * 1000
         return {"case": case, "text": text, "opt": opt_path, "opt_text": opt_text,
                 "inst": inst_path, "info": info}
 
@@ -318,6 +300,7 @@ class Evaluator:
             if res is None:
                 with self.lock:
                     self.stats["skipped"] += 1
+                    self.rows[case.name].skips += 1
                 return                                   # original errors: anything goes
             if ctx["inst"]:
                 with self.lock:
@@ -327,9 +310,17 @@ class Evaluator:
         opt, err = run_minivm(ctx["opt"], data_path)
         with self.lock:
             self.stats["checked"] += 1
+            self.rows[case.name].runs += 1
         if opt is None:
             self.defect(case, f"optimized program errors on {label}: {err}", data_path, ctx["opt"])
             return
+        if label == "real":                          # recorded even if the results differ
+            plain, _ = run_minivm(case.program, data_path)
+            with self.lock:
+                row = self.rows[case.name]
+                row.orig_cycles = plain and plain.get("cycles")
+                row.opt_cycles = opt.get("cycles")
+                ctx["timing"] = (case.program, ctx["opt"], data_path)
         diff = compare.compare(orig, opt, ordered, cut, ncols, ranks)
         if diff:
             kind = "ordered" if ordered else "unordered"
@@ -337,10 +328,6 @@ class Evaluator:
             return
         with self.lock:
             self.stats["nonempty"] = self.stats.get("nonempty", 0) + bool(orig["rows"])
-        if label == "real":
-            plain, _ = run_minivm(case.program, data_path)
-            with self.lock:
-                self.cycles.append((case.name, plain and plain.get("cycles"), opt.get("cycles")))
 
     # -- driver -------------------------------------------------------------------
 
@@ -360,7 +347,10 @@ class Evaluator:
         return results
 
     def run(self, cases):
+        for c in cases:
+            self.rows[c.name] = report.Row(c.name)
         workers = self.args.jobs or max(2, os.cpu_count() or 2)
+        completed = False
         with ThreadPoolExecutor(workers) as pool:
             ctxs = [c for c in self._tier(pool, "optimizer", self.prepare, [(c,) for c in cases]) if c]
             ctxs.sort(key=lambda c: (os.path.getsize(c["case"].program), c["case"].name))
@@ -371,13 +361,31 @@ class Evaluator:
                     break
                 jobs = [(ctx, prof, seed) for ctx in ctxs for prof, seed in self.datasets(ctx, kind)]
                 self._tier(pool, f"data:{kind}", self.check, jobs)
+            else:
+                completed = not self.stop_requested() and time.monotonic() <= self.deadline
+        for row in self.rows.values():
+            if row.status != "FAIL" and row.runs:
+                if completed:
+                    row.status = "PASS"
+                elif self.stop_requested():
+                    row.status = "stopped"          # a defect elsewhere ended the run
+                else:
+                    row.status = "partial"          # the time budget ran out
+        # Execution times are measured one at a time, after the parallel checks,
+        # so they aren't distorted by the other workers.
+        for ctx in ctxs:
+            t = ctx.get("timing")
+            if t:
+                row = self.rows[ctx["case"].name]
+                row.orig_ms = report.time_minivm(VM or MINIVM, t[0], t[2])
+                row.opt_ms = report.time_minivm(VM or MINIVM, t[1], t[2])
         return not self.defects
 
     def report(self, elapsed):
         out = sys.stderr
-        for name, orig_c, opt_c in sorted(self.cycles):
-            if orig_c and opt_c:
-                print(f"  {name}: {orig_c} -> {opt_c} cycles ({orig_c / opt_c:.2f}x)", file=out)
+        rows = sorted(self.rows.values(), key=lambda r: r.name)
+        print(report.render(rows, title="evaluate: results per program "
+                                         "(cycles and run times on the example data)"), file=out)
         s = self.stats
         print(f"checked {s['checked']} runs ({s.get('nonempty', 0)} with non-empty results), "
               f"skipped {s['skipped']} (original errored), "

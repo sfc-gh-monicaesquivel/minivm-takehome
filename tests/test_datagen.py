@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import os
 import subprocess
 import sys
@@ -19,7 +20,7 @@ class DataGen(unittest.TestCase):
     def test_minivm_accepts_every_profile(self):
         """bin/minivm checks every declared constraint; it must accept our data."""
         s = Schema(SCHEMA)
-        prog = open(os.path.join(ROOT, "examples", "programs", "q0001.mini")).read()
+        prog = Path(os.path.join(ROOT, "examples", "programs", "q0001.mini")).read_text()
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "t.json")
             for prof in datagen.PROFILES:
