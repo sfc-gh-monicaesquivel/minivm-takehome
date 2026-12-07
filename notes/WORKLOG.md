@@ -21,5 +21,5 @@
 4. Optimization passes, safest first.
 
 ## 2026-12-07: Session 1 (planning)
-- Wrote PLAN.md: take-home task list (foundations, evaluator first, bench,
+- Wrote PLAN.md (moved to docs/PLAN.md): take-home task list (foundations, evaluator first, bench,
   10 optimization passes ordered by risk) plus the few-days/unlimited-compute plan.
