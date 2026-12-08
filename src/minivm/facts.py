@@ -36,7 +36,8 @@ class Facts:
         elif op == "GATHER":
             if a[1] in self.origin:
                 self.origin[a[0]] = self.origin[a[1]]
-            self.space[a[0]] = ("gather", a[2])
+            # a GATHER result has its index's length
+            self.space[a[0]] = self.space.get(a[2], ("gather", a[2]))
         elif op == "SLICE":
             if a[1] in self.origin:
                 self.origin[a[0]] = self.origin[a[1]]

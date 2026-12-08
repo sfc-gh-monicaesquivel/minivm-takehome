@@ -501,17 +501,42 @@ every pass below only evaluates operations on rows the original also evaluated.
 - **Not done:** choosing the build/probe side, and removing joins guaranteed
   by `refs` (join reordering is listed as rewrite 3 in requirement #7).
 
-#### D9. Cheaper equivalents and constant folding
-- **Deliverable:** `passes/peephole.py`:
-  - `SORT`+`SLICE` → `TOPK`;
-  - `x AND TRUE` → `x`; `NOT NOT x` → `x`; folding constant literals;
-  - reusing a value that already exists instead of recomputing string work.
-- **DoD:** every rule follows the three-valued NULL logic in
-  `docs/instructions/logic.md`.
-- **Validation:**
-  - a unit test per rule;
-  - a NULL truth-table test comparing each rule's results in minivm;
-  - `./evaluate` passes.
+#### D9. First n rows early, and TOPK (done)
+- **Deliverable:** `passes/topk.py`.
+  - R0 `GATHER x, SLICE(IOTA s, n)` → `SLICE x, n`.
+  - R1 `SLICE(GATHER x, i), n` → `GATHER x, SLICE(i, n)`: gather only the
+    first n rows. Never more expensive, and it checks a subset of the indexes,
+    so it can only lose errors.
+  - R2 `SLICE(SORT keys), n` → `TOPK n, keys`: docs define `TOPK` as the first
+    n positions of the same stable order, so ties are identical.
+- **Cost finding:** `TOPK` is usually far cheaper (8,000 rows, n = 4: 220k →
+  48k cycles), but its cost depends on the input order. On `payments` (31
+  rows, n = 4) it cost **537 vs `SORT`'s 489**. The stats can't predict the
+  input order, so R2 applies only when `TOPK`'s *worst case* is at most
+  `SORT`'s *best case*, and never with string keys. That's very large tables
+  and tiny n. R1 is where most of the gain comes from.
+- **Validation:** `TopK` tests (slice before gathers; tiny or unknown tables
+  keep the sort; R2 only where never slower, checked on ascending and random
+  8,000-row inputs; ties at the cut identical for n = 1, 4, 10, 40; must-not
+  cases); `./evaluate` 0 defects.
+- **Result:** t09 1.00× → **1.66×**; also q0007 and t08.
+
+#### D13. Foreign-key lookup joins (done)
+- **Deliverable:** `passes/fk_join.py`. A join is a *lookup* when the right
+  key is a direct load of a table's whole single-column `key`, and the left
+  key's column `refs` it and is `not_null`. Then every left row matches
+  exactly one right row, on any data with the schema. Three rewrites:
+  - F1 the left positions are `IOTA` (and gathers through them disappear);
+  - F2 the matched right key is the left key (same column type only);
+  - F3 the right positions of a few rows = a join of just those rows' keys,
+    so t10 joins ~8 group keys instead of 86 lines.
+- **Must not fire:** a nullable foreign key (`p_supp`); no `refs`
+  (`o_cust`); a right side that isn't the whole key (`l_order`). Each is
+  checked on NULL-heavy generated data.
+- **Validation:** `ForeignKeyJoin` tests (t10; left positions and matched
+  key; a filtered left key on 60 generated datasets; must-not cases);
+  `./evaluate` 0 defects.
+- **Result:** t10 1.00× → **1.76×**; also q0001 4.41× → **5.25×**, q0004, q0005.
 
 #### D10. Cost model
 - **Deliverable:** `cost.py`. Estimates cycles using `docs/cycles.md` and the

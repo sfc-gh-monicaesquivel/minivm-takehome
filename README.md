@@ -62,9 +62,9 @@ bin/minivm /tmp/q0007.opt.mini          examples/data.json
 ```
 ```text
 {"ncols":3,"rows":[[10,"469.88"," shipped"],[14,"398.83"," open"],[5,"56.70"," shipped"]],"cycles":2596}
-{"ncols":3,"rows":[[10,"469.88"," shipped"],[14,"398.83"," open"],[5,"56.70"," shipped"]],"cycles":663}
+{"ncols":3,"rows":[[10,"469.88"," shipped"],[14,"398.83"," open"],[5,"56.70"," shipped"]],"cycles":642}
 ```
-The rows are the same and the cycles go from 2,596 to 663.
+The rows are the same and the cycles go from 2,596 to 642.
 
 ### 2c. Benchmark one program (quick: example data only)
 ```sh
@@ -74,8 +74,8 @@ python3 scripts/bench.py --programs examples/programs/q0007.mini
 bench: results per program (example data)
 program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
 -------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
-q0007    PASS     1         2596         663          7.0         7.4   3.92x      83
-1 PASS; cycles factor geometric mean 3.92x, min 3.92x, max 3.92x; run time 7 ms -> 7 ms total
+q0007    PASS     1         2596         642         11.3        11.7   4.04x     125
+1 PASS; cycles factor geometric mean 4.04x, min 4.04x, max 4.04x; run time 11 ms -> 12 ms total
 ```
 
 ### 2d. Evaluate one program (thorough: 176 datasets, about 2 seconds)
@@ -86,9 +86,9 @@ q0007    PASS     1         2596         663          7.0         7.4   3.92x   
 evaluate: results per program (cycles and run times on the example data)
 program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
 -------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
-q0007    PASS   176         2596         663          6.7         6.7   3.92x      65
-1 PASS; cycles factor geometric mean 3.92x, min 3.92x, max 3.92x; run time 7 ms -> 7 ms total
-checked 176 runs (91 with non-empty results), skipped 0 (original errored), 0 defect(s), 1.6s
+q0007    PASS   176         2596         642         13.2        11.9   4.04x     103
+1 PASS; cycles factor geometric mean 4.04x, min 4.04x, max 4.04x; run time 13 ms -> 12 ms total
+checked 176 runs (91 with non-empty results), skipped 0 (original errored), 0 defect(s), 3.0s
 tiers run: optimizer > static > data:real > data:empty > data:single > data:small > data:nulls > data:dupes > data:boundary > data:wide
 ```
 Exit status `0`: no defects.
@@ -109,18 +109,18 @@ python3 scripts/bench.py --programs examples/programs
 bench: results per program (example data)
 program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
 -------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
-q0001    PASS     1        13766        3121          7.2         6.5   4.41x     125
-q0002    PASS     1         3617        3507          6.9         6.9   1.03x      65
-q0003    PASS     1         8562        7842          7.2         7.1   1.09x      61
-q0004    PASS     1        18442       10668          6.8         7.0   1.73x      71
-q0005    PASS     1         5518        4439          6.9         7.3   1.24x      68
-q0006    PASS     1         6338        2159          7.7         6.9   2.94x      63
-q0007    PASS     1         2596         663          7.2         6.6   3.92x      65
-q0008    PASS     1         1524        1249          7.0         7.0   1.22x      64
-8 PASS; cycles factor geometric mean 1.87x, min 1.03x, max 4.41x; run time 57 ms -> 55 ms total
+q0001    PASS     1        13766        2621          6.8         6.7   5.25x      71
+q0002    PASS     1         3617        3507          9.3         7.0   1.03x      69
+q0003    PASS     1         8562        7842          6.8         8.1   1.09x      68
+q0004    PASS     1        18442       10574          9.9         6.7   1.74x      75
+q0005    PASS     1         5518        4363          6.4         6.6   1.26x      68
+q0006    PASS     1         6338        2159          7.6         6.2   2.94x      61
+q0007    PASS     1         2596         642          9.0         7.4   4.04x      61
+q0008    PASS     1         1524        1249          6.6         7.0   1.22x      63
+8 PASS; cycles factor geometric mean 1.93x, min 1.03x, max 5.25x; run time 62 ms -> 56 ms total
 ```
 
-### 3b. Evaluate (about 15–20 seconds)
+### 3b. Evaluate (about 15–35 seconds)
 ```sh
 ./evaluate ./optimize --programs examples/programs
 ```
@@ -128,16 +128,16 @@ q0008    PASS     1         1524        1249          7.0         7.0   1.22x   
 evaluate: results per program (cycles and run times on the example data)
 program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
 -------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
-q0001    PASS   176        13766        3121          6.4         6.6   4.41x     146
-q0002    PASS   176         3617        3507          6.5         6.7   1.03x     147
-q0003    PASS   176         8562        7842          6.7         7.0   1.09x     137
-q0004    PASS   176        18442       10668          6.5         6.6   1.73x     149
-q0005    PASS   176         5518        4439          6.6         6.7   1.24x     154
-q0006    PASS   176         6338        2159          8.2         7.7   2.94x     132
-q0007    PASS   176         2596         663          6.8         6.8   3.92x     156
-q0008    PASS   176         1524        1249          7.6         8.7   1.22x     118
-8 PASS; cycles factor geometric mean 1.87x, min 1.03x, max 4.41x; run time 55 ms -> 57 ms total
-checked 1408 runs (829 with non-empty results), skipped 0 (original errored), 0 defect(s), 16.2s
+q0001    PASS   176        13766        2621         10.6        10.6   5.25x     134
+q0002    PASS   176         3617        3507         10.5        10.3   1.03x     142
+q0003    PASS   176         8562        7842         11.4        10.9   1.09x     123
+q0004    PASS   176        18442       10574         11.7        12.0   1.74x     144
+q0005    PASS   176         5518        4363         10.1        10.4   1.26x     133
+q0006    PASS   176         6338        2159         11.1        11.6   2.94x     113
+q0007    PASS   176         2596         642         10.3        10.6   4.04x     131
+q0008    PASS   176         1524        1249         11.4        12.5   1.22x     107
+8 PASS; cycles factor geometric mean 1.93x, min 1.03x, max 5.25x; run time 87 ms -> 89 ms total
+checked 1408 runs (829 with non-empty results), skipped 0 (original errored), 0 defect(s), 32.4s
 tiers run: optimizer > static > data:real > data:empty > data:single > data:small > data:nulls > data:dupes > data:boundary > data:wide
 ```
 
@@ -158,22 +158,22 @@ It runs four checks and exits `0` only if all pass:
 The output, with the benchmark table shortened:
 ```text
 == 1/4 unit tests
-Ran 92 tests in 37.865s
+Ran 103 tests in 45.804s
 
 OK
-PASS  unit tests   Ran 92 tests in 37.865s
+PASS  unit tests   Ran 103 tests in 45.804s
 == 2/4 benchmark (scripts/bench.py)
 bench: results per program (example data)
 program               test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
 --------------------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
-q0001                 PASS     1        13766        3121          6.7         6.5   4.41x      64
+q0001                 PASS     1        13766        2621          7.3         6.6   5.25x      70
 ...
-t17_gid_ne            PASS     1          750         750          7.1         6.9   1.00x      59
-u01_emp_dept          PASS     1          430         247          6.0         6.1   1.74x      61
-26 PASS; cycles factor geometric mean 1.40x, min 1.00x, max 4.41x; run time 177 ms -> 173 ms total
-PASS  benchmark    26 PASS; cycles factor geometric mean 1.40x, min 1.00x, max 4.41x; run time 177 ms -> 173 
+t17_gid_ne            PASS     1          750         750          6.8         6.9   1.00x      61
+u01_emp_dept          PASS     1          430         247          6.6         6.7   1.74x      66
+26 PASS; cycles factor geometric mean 1.48x, min 1.00x, max 5.25x; run time 180 ms -> 176 ms total
+PASS  benchmark    26 PASS; cycles factor geometric mean 1.48x, min 1.00x, max 5.25x; run time 180 ms -> 176 
 == 3/4 evaluator (./evaluate ./optimize)
-checked 4557 runs (2877 with non-empty results), skipped 19 (original errored), 0 defect(s), 69.3s
+checked 4557 runs (2877 with non-empty results), skipped 19 (original errored), 0 defect(s), 61.0s
 tiers run: optimizer > static > data:real > data:empty > data:single > data:small > data:nulls > data:dupes > data:boundary > data:wide
 PASS  evaluator    checked 4557 runs (2877 with non-empty results), skipped 19 (original errored), 0 defect(s
 == 4/4 mutant suite (scripts/mutants.sh)
@@ -197,7 +197,7 @@ ALL CHECKS PASSED
 The 26 programs are the 8 provided ones (`examples/programs/`) plus 18 written for
 this work (`tests/programs/`). Some of those were made to be hard or impossible to
 speed up, which is why the geometric mean over all of them is lower than over
-the 8 provided ones (1.87×).
+the 8 provided ones (1.93×).
 
 ---
 

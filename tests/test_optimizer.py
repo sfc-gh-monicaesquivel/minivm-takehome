@@ -615,6 +615,145 @@ class JoinChoice(Behaves):
                 self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
 
 
+class TopK(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["topk", "constraints", "dce"])
+
+    TT = SelfJoinAggregate.TT
+    HEAD = ("LOAD k, t.k\nLOAD x, t.x\nLOAD id, t.id\nLOAD s, t.s\n"
+            "SORT p, x DESC NL, id ASC NF\nGATHER a, id, p\nGATHER b, s, p\n")
+
+    def test_slice_moves_before_the_gathers(self):
+        # payments has 31 rows: TOPK isn't guaranteed cheaper there (measured 537 vs 489 for
+        # the top 4), so the SORT stays, but only 4 values per column are gathered
+        src = ("LOAD id, payments.y_id\nLOAD am, payments.y_amt\nLOAD mt, payments.y_method\n"
+               "SORT p, am DESC NL, id ASC NF\nGATHER a, id, p\nGATHER b, mt, p\n"
+               "SLICE a2, a, 4\nSLICE b2, b, 4\nOUT a2, b2\n")
+        new = self.opt(src)
+        self.assertIn("SORT", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+    def test_topk_only_where_never_slower(self):
+        from minivm.passes.topk import _topk_never_slower
+        self.assertFalse(_topk_never_slower(4, 31, 1))
+        self.assertTrue(_topk_never_slower(1, 8000, 1))
+        # the case the bound allows really is cheaper, on adversarial and random orders
+        import random
+        N = 8000
+        for order in ("ascending", "random"):
+            xs = list(range(N)) if order == "ascending" else random.Random(1).sample(range(N), N)
+            tables = {"t": {"columns": [{"name": "x", "type": "INT"}], "rows": [[v] for v in xs]}}
+            s = run("LOAD x, t.x\nSORT p, x DESC NL\nSLICE q, p, 1\nOUT q\n", tables)[0]
+            t = run("LOAD x, t.x\nTOPK q, 1, x DESC NL\nOUT q\n", tables)[0]
+            self.assertEqual(s["rows"], t["rows"])
+            self.assertLess(t["cycles"], s["cycles"], order)
+
+    def test_tiny_or_unknown_table_keeps_the_sort(self):
+        # 7 rows and no stats for t: TOPK would cost more (measured 143 vs 130)
+        src = self.HEAD + "SLICE a2, a, 2\nSLICE b2, b, 2\nOUT a2, b2\n"
+        new = self.opt(src)
+        self.assertIn("SORT", new)
+        for tables in (self.TT, SelfJoinAggregate.EMPTY):
+            self.assertEquivalent(src, new, tables)
+        self.assertLessEqual(self.cycles(new, self.TT), self.cycles(src, self.TT))
+
+    def test_ties_at_the_cut_are_the_same(self):
+        # many equal keys: TOPK keeps exactly the rows SORT + SLICE keeps (docs: "the first n
+        # positions of the order SORT would produce"), checked directly on minivm
+        data = {"t": {"columns": [{"name": "id", "type": "INT"}, {"name": "am", "type": "NUM"}],
+                      "rows": [[i + 1, "5.00" if i % 3 else "9.00"] for i in range(30)] + [[99, None]]}}
+        for n in (1, 4, 10, 40):
+            a = run(f"LOAD id, t.id\nLOAD am, t.am\nSORT p, am DESC NL\nSLICE q, p, {n}\n"
+                    "GATHER r, id, q\nOUT r\n", data)[0]["rows"]
+            b = run(f"LOAD id, t.id\nLOAD am, t.am\nTOPK q, {n}, am DESC NL\n"
+                    "GATHER r, id, q\nOUT r\n", data)[0]["rows"]
+            self.assertEqual(a, b, n)
+
+    def test_slice_after_iota_and_gather(self):
+        # q0007's shape: positions 0..n-1 of a filtered column
+        src = ("LOAD id, t.id\nLOAD x, t.x\nGT m, x, 0\nIDX i, m\nGATHER a, id, i\nIOTA j, a\n"
+               "SLICE j2, j, 2\nGATHER a2, a, j2\nOUT a2\n")
+        new = self.opt(src)
+        self.assertEquivalent(src, new, self.TT)
+        self.assertLessEqual(self.cycles(new, self.TT), self.cycles(src, self.TT))
+
+    def test_must_not_fire(self):
+        cases = {
+            "sorted positions used in full": self.HEAD + "SLICE a2, a, 2\nOUT a2, a\n",
+            "different slice sizes": self.HEAD + "SLICE a2, a, 2\nSLICE b3, b, 3\nOUT a2, b3\n",
+        }
+        for why, src in cases.items():
+            new = self.opt(src)
+            self.assertIn("SORT", new, why)
+            self.assertEquivalent(src, new, self.TT)
+
+    def test_t09(self):
+        src = Path(os.path.join(ROOT, "tests", "programs", "t09_if_fill.mini")).read_text()
+        new = optimize(src, Schema(SCHEMA_PATH))
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+
+class ForeignKeyJoin(Behaves):
+    """lines.l_prod is not_null and refs products.p_id (the key); lines.l_order refs orders.o_id;
+    products.p_supp refs suppliers.s_id but is nullable."""
+
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["fk_join", "constraints", "dce"])
+
+    def test_group_keys_looked_up_instead_of_every_row(self):
+        src = Path(os.path.join(ROOT, "tests", "programs", "t10_semi_join.mini")).read_text()
+        new = optimize(src, Schema(SCHEMA_PATH))
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+    def test_left_positions_and_matched_key(self):
+        src = ("LOAD lp, lines.l_prod\nLOAD lq, lines.l_qty\nLOAD pid, products.p_id\n"
+               "LOAD pn, products.p_name\nHJOIN l, r, lp, pid\nGATHER q, lq, l\nGATHER k, pid, r\n"
+               "GATHER n, pn, r\nOUT q, k, n\n")
+        new = self.opt(src)
+        prog = ir.parse(new)
+        self.assertFalse(any(i.op == "GATHER" and i.args[1] == "lq" for i in prog), new)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+    def test_on_generated_data(self):
+        """Every lookup join must stay exact on data with the schema, including filtered left keys."""
+        from minivm import datagen
+        s = Schema(SCHEMA_PATH)
+        src = ("LOAD lp, lines.l_prod\nLOAD lq, lines.l_qty\nGT m, lq, 3\nIDX i, m\nGATHER lp2, lp, i\n"
+               "LOAD pid, products.p_id\nLOAD pn, products.p_name\nHJOIN l, r, lp2, pid\n"
+               "GATHER k, pid, r\nGROUP g, k\nGFIRST f, g\nGCOUNT c, g\nGATHER rr, r, f\n"
+               "GATHER name, pn, rr\nOUT name, c\n")
+        new = optimize(src, s)
+        self.assertNotEqual(ir.render(ir.parse(src)), new)
+        for seed in range(15):
+            for prof in ("small", "empty", "dupes", "nulls"):
+                self.assertEquivalent(src, new, datagen.generate(s, seed, prof, src))
+
+    def test_must_not_fire(self):
+        cases = {
+            # p_supp is nullable: NULL keys match nothing, so not every row has a partner
+            "nullable foreign key": "LOAD ps, products.p_supp\nLOAD sid, suppliers.s_id\n"
+                                    "HJOIN l, r, ps, sid\nLOAD pn, products.p_name\nGATHER a, pn, l\nOUT a\n",
+            # o_cust has no refs constraint
+            "no refs": "LOAD oc, orders.o_cust\nLOAD cid, customers.c_id\nHJOIN l, r, oc, cid\n"
+                       "LOAD oi, orders.o_id\nGATHER a, oi, l\nOUT a\n",
+            # right side is not the key (l_order is only part of lines' key)
+            "right side not a key": "LOAD oi, orders.o_id\nLOAD lo, lines.l_order\nHJOIN l, r, oi, lo\n"
+                                    "GATHER a, oi, l\nOUT a\n",
+        }
+        from minivm import datagen
+        s = Schema(SCHEMA_PATH)
+        for why, src in cases.items():
+            new = self.opt(src)
+            self.assertIn("JOIN", new, why)
+            self.assertFalse("IOTA" in new and "JOIN" not in new, why)
+            for seed in range(5):
+                self.assertEquivalent(src, new, datagen.generate(s, seed, "nulls", src))
+
+
 class Driver(unittest.TestCase):
     def test_invalid_input_is_returned_unchanged(self):
         for src in ("LOAD a, t.k\n", "garbage here\n", "OUT x\n"):

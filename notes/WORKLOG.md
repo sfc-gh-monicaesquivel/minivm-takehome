@@ -290,3 +290,21 @@ the rest of this session's commands ran in background shells.
 - Full suite after these changes: ALL CHECKS PASSED (92 unit tests; 26 programs PASS, geo-mean 1.40x
   because t17 adds a 1.00x program; ./evaluate 0 defects over 4,557 runs; mutants 25/25). README updated
   with that run's output and the 26-program counts; coverage.py added to its command table.
+
+## 2026-12-07: Session 1 (D9 first-n/TOPK and D13 foreign-key lookups; NOT committed, awaiting review)
+- Root cause of the 1.00x programs: 4 already minimal (t02, t06, t13, t17), 2 correct traps (t14 stats,
+  t15 nullable check), 2 missing rules (t09 sort+slice, t10 join before group).
+- Baseline of all 26 programs' cycles recorded first, to check per program: no regressions.
+- passes/topk.py: R0/R1 take the first n rows before gathering; R2 SORT+SLICE -> TOPK.
+  Tests caught two cost mistakes: (1) on an unknown 7-row table TOPK cost 143 vs 130, because the size
+  estimate fell back to 1,000 rows; (2) even on 31 payments TOPK cost 537 vs 489. Measured SORT vs TOPK over
+  8..8,000 rows: TOPK usually wins big but depends on input order, which stats can't see, so R2 now requires
+  TOPK's worst case <= SORT's best case (large tables, tiny n, no string keys). Most of t09's gain is R1.
+- passes/fk_join.py: refs + key + not_null => each left row matches exactly one right row: left positions
+  are IOTA; matched key = left key; right positions of a few rows = join of just their keys.
+- facts.py: a GATHER result now shares its index's row space (same length on any data), needed for R0.
+- Per-program comparison against the baseline: 7 improved, 19 unchanged, 0 regressed, all 26 PASS.
+  t09 1.66x, t10 1.76x, q0001 4.41x -> 5.25x; geo-mean 1.40x -> 1.48x.
+- All suites after D9/D13: ALL CHECKS PASSED (103 unit tests; 26 programs PASS, geo-mean 1.48x; 8 provided
+  programs 1.93x; ./evaluate 0 defects over 4,557 runs; mutants 25/25); 20k stress 0.50 s / 0.28 s.
+  README example outputs refreshed from new runs (q0007 now 642 cycles, 4.04x).

@@ -45,7 +45,8 @@ conversation on each request.
 | 1i | NULL-key review, expected-file check, low-factor analysis, sort elimination | ~110k tokens |
 | 1j | t04 NULLEQ review, D8 join algorithm choice | ~60k tokens |
 | 1k | Commit, git history note, this file | ~20k tokens |
-| | **Total (estimate)** | **~1.44M tokens** |
+| 1l | README rewrite, validations, D9 TOPK, D13 foreign-key lookups | ~200k tokens |
+| | **Total (estimate)** | **~1.64M tokens** |
 
 ## Raw sessions
 The raw, unedited session transcripts go in `ai-sessions/` (exported from
