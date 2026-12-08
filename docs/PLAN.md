@@ -400,6 +400,67 @@ every pass below only evaluates operations on rows the original also evaluated.
   already applied before its join; the other two joins in q0001 run on every
   line). That's join reordering, kept for later.
 
+#### D11. Self-join aggregate → group aggregate (done; requirement #7, rewrite 1)
+- **Deliverable:** `passes/selfjoin_agg.py`. The SQL idiom "each row with an
+  aggregate over its group", written as `HJOIN k, k` → `GATHER x, R` →
+  `GROUP L` → `GMAX`/`GMIN`/`GSUM`/`GCOUNTV`/`GCOUNT` → `GFIRST`, becomes
+  `GROUP k` on the rows whose key can match, the aggregate per key, and
+  `GATHER … GID` back to one value per row.
+- **Correctness:**
+  - Pairs are ordered by left position, so the left rows that have partners
+    are exactly the non-NULL-key rows (all rows with `NULLEQ`), in order;
+    every such row partners at least with itself.
+  - `HJOIN` and `GROUP` use the same key equality (`1` = `1.00`, strings by
+    bytes; `NULLEQ` like `GROUP`'s NULL = NULL). So each row's partner values
+    are exactly its group's values, and the aggregates depend only on that
+    multiset.
+  - `GROUP` fails on incomparable keys exactly when `HJOIN` did.
+- **Cost:** with n rows and P ≥ n pairs, roughly 24n + 12P cycles become
+  about 15n, cheaper on any data, so no cost model is needed.
+- **Must not fire:** different keys on each side; the pair positions or the
+  partner column used elsewhere; grouped by anything other than the left
+  positions; a partner column of a different length than the key.
+- **Validation:**
+  - 5 aggregates × numeric and string keys × with and without `NULLEQ`, on
+    data with NULL keys and values, `1`/`1.00` keys, trailing-space keys,
+    and an empty table;
+  - must-not tests;
+  - a new corpus program `t16_selfjoin_sum` of a different shape (per-order
+    sum and max over `lines`);
+  - `./evaluate` 0 defects.
+- **Result:** q0006 1.04× → **2.94×**, t16 **2.57×**; geometric mean 1.29× → **1.39×**.
+
+#### D12. Sort elimination when the order is unused (done)
+- **Deliverable:** `passes/sort_elim.py`. It replaces a `SORT` with `IOTA` (the
+  identity order) when (a) the order analysis (`order.py`, the same one the
+  evaluator uses) says this sort doesn't determine the output order, and (b)
+  nothing after it depends on the order for its values.
+- **How (b) is checked:** every register that depends on the sort is tracked
+  as "same values, rows in order o" or "positions into those rows". Allowed
+  steps: element-wise ops, gathers, `IDX` filters, joins with one permuted
+  key, and order-free aggregates (`GSUM`, which is exact and
+  order-independent, `GCOUNT`, `GCOUNTV`, `GMIN`, `GMAX`). Values combined row
+  by row must be in the same order. Anything that picks rows by position
+  keeps the sort: `TOPK`, `SLICE`, `GFIRST`, `GID`, a later `SORT`, positions
+  used as data.
+- **Order analysis extended:** `order.py` now records which `SORT`/`TOPK`
+  instructions determine the output order, including through a later stable
+  sort's ties and through `GROUP`'s first-appearance numbering.
+- **Validation:**
+  - a sort before a filter and one-row totals (q0004's shape), on NULL-heavy
+    and empty data;
+  - a sort before a join and totals;
+  - 8 must-keep cases: the order reaches `OUT`; `SLICE`; `GFIRST`; `GID`;
+    positions output; mixed with unsorted rows; a later stable sort's ties;
+    groups numbered in sorted order;
+  - `./evaluate` 0 defects.
+- **Result:** q0004 1.51× → **1.73×**.
+- **Not covered, deliberately:** q0005's first sort. The order analysis says it
+  determines the output order, through the final sort's ties. Dropping it
+  would need a proof that the final sort's keys are unique, from the `key` of
+  the grouped and joined columns. That's left for later, so the rule stays
+  strictly inside the order analysis.
+
 #### D7. Sort postponement
 - **Deliverable:** `passes/sort_late.py`. Moves a `SORT` that sets the output
   order to the end, so it sorts only the final rows.
@@ -412,19 +473,29 @@ every pass below only evaluates operations on rows the original also evaluated.
   - unit test where tie order would differ without the tiebreak key;
   - the evaluator's ordered comparison passes on the `dupes` profile.
 
-#### D8. Join improvements
-- **Deliverable:** `passes/joins.py`:
-  - chooses the `HJOIN` build/probe side from stats when order doesn't matter;
-  - turns equality `NLJOIN`s into `HJOIN`;
-  - removes a join that only checks a match exists, when
-    `refs` + `not_null` guarantee every row matches and the joined table's
-    columns are never used.
-- **DoD:** each rule is gated by a check that it's equivalent; the
-  build-side swap is applied only on unordered outputs.
+#### D8. Join algorithm choice (done; build side and join removal not done)
+- **Deliverable:** `passes/join_choice.py`. Picks `NLJOIN` or `HJOIN`,
+  whichever is estimated cheaper, in both directions.
+- **Correctness:** docs/instructions/joins.md says `HJOIN` "gives the same
+  result as `NLJOIN`, errors included; only the cost differs". So the switch
+  is a pure cost decision and can't change any result or error.
+- **Cost (docs/cycles.md):** `NLJOIN` ≈ |L|·|R|·(1 + key bytes); `HJOIN` ≈
+  (|L| + |R|)·(6 + key bytes); output pairs cost the same either way. Sizes
+  come from the stats. It switches only when the estimated saving is ≥ 20% of
+  the join's cost. `NLJOIN` wins for very small tables (e.g. 8 products × 4
+  categories).
 - **Validation:**
-  - unit tests for each rule;
-  - a test that a nullable FK column keeps its join, because NULLs drop rows;
-  - `./evaluate` passes on `empty`, `dupes` and `nulls`.
+  - t04 becomes `HJOIN` and is cheaper;
+  - same results with and without `NULLEQ`, on data with NULL keys, an empty
+    left side and an empty right side, compared in both directions;
+  - incomparable keys (STR vs INT) fail with both algorithms;
+  - a tiny table switches `HJOIN` → `NLJOIN` and is cheaper;
+  - no corpus program gets slower;
+  - `./evaluate` 0 defects.
+- **Result:** t04 1.00× → **1.13×**, q0001 4.15× → **4.41×**, t11 1.00× → 1.15×,
+  u01 1.52× → 1.74×; geometric mean 1.39× → **1.42×**.
+- **Not done:** choosing the build/probe side, and removing joins guaranteed
+  by `refs` (join reordering is listed as rewrite 3 in requirement #7).
 
 #### D9. Cheaper equivalents and constant folding
 - **Deliverable:** `passes/peephole.py`:

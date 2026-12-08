@@ -204,3 +204,45 @@ the rest of this session's commands ran in background shells.
   never seen (dept/emp with key, not_null, refs, check, sorted). Optimizer 1.52x; evaluator 0 defects over
   176 generated datasets for that schema. scripts/bench.py now uses per-program schema/data files like
   ./evaluate. Corpus: 24 programs; bench geo-mean 1.29x; ./evaluate 0 defects over 4,205 runs (55 s).
+
+## 2026-12-07: Session 1 (#7 rewrite 1: self-join aggregate; NOT committed, awaiting review)
+- passes/selfjoin_agg.py: HJOIN k,k + GATHER x,R + GROUP L + AGG + GFIRST  ->  GROUP k + AGG + GATHER via GID.
+  Key facts from the docs: pairs are ordered by left position, so groups = rows with a non-NULL key (all rows
+  with NULLEQ); HJOIN and GROUP share key equality; GROUP fails on incomparable keys exactly when HJOIN does.
+  Cost from docs/cycles.md: ~24n + 12P vs ~15n with P >= n pairs, so cheaper on any data and no cost model needed.
+- Tests: 5 aggregates x 2 key types x NULLEQ on/off, on data with NULL keys/values, 1 vs 1.00, 'a' vs 'a ',
+  and an empty table; must-not cases; new corpus program t16_selfjoin_sum (different shape than q0006).
+- Bench: q0006 1.04x -> 2.94x, t16 2.57x; geo-mean over 25 programs 1.29x -> 1.39x; all PASS, none slower.
+- Checks: ./evaluate 0 defects over 4,381 runs (55 s); all unit tests pass; mutants 25/25;
+  20k stress programs 0.50 s / 0.29 s.
+
+## 2026-12-07: Session 1 (sort elimination when the order is unused; NOT committed, awaiting review)
+- User pointed out that order only matters when the program specifies it. Agreed, with a refinement: a sort
+  whose order doesn't reach OUT can still change VALUES if something downstream picks rows by position
+  (TOPK/SLICE/GFIRST/GID).
+- order.py now records which SORT/TOPK instructions determine the output order (OrderInfo.sources).
+  q0004: free; q0005: both sorts count (the final sort is stable, so the first decides its ties).
+- passes/sort_elim.py: SORT -> IOTA when the sort is not an order source and the values that depend on it only
+  flow through order-insensitive steps, tracked with their row order so differently permuted values are never
+  combined. Bugs found by tracing by hand before testing: (1) the first draft didn't track WHICH permutation
+  a value is in (per-row vs per-group vs after a join), so it could pair the wrong rows; (2) OUT with only
+  untouched values returned "keep the sort". Both fixed.
+- A test expectation was wrong, not the rule: a GROUP after a sort numbers groups in sorted order, so the
+  output order comes from the sort; moved to the must-keep cases.
+- q0005's first sort is deliberately not dropped: it needs a uniqueness proof for the final sort's keys.
+- Bench: q0004 1.51x -> 1.73x; 25 PASS; geo-mean 1.39x (unchanged at two decimals).
+- Checks: ./evaluate 0 defects over 4,381 runs (57 s); all unit tests pass; mutants 25/25;
+  20k stress programs 0.56 s / 0.30 s.
+
+## 2026-12-07: Session 1 (D8 join algorithm choice; NOT committed, awaiting review)
+- User asked why t04 has the same cycles: the optimizer leaves it unchanged (an inner join of two different
+  tables, every instruction live). NULL regions aren't removed: NULLEQ keeps them, and example data has none;
+  shown on a copy with NULL regions (identical results, the NULL-region pair kept).
+- passes/join_choice.py: HJOIN gives the same result as NLJOIN, errors included (docs), so the choice is pure
+  cost: NLJOIN ~ |L||R|(1+b), HJOIN ~ (|L|+|R|)(6+b). Both directions; switch only if >= 20% cheaper by the
+  stats-based estimate. Runs last, after filters have moved.
+- Tests: t04 -> HJOIN and cheaper; NULLEQ on/off with NULL keys and empty sides, both directions; STR-vs-INT
+  keys fail in both; tiny categories table -> NLJOIN and cheaper; no corpus program slower.
+- Bench: t04 1.13x, q0001 4.41x, t11 1.15x, u01 1.74x; 25 PASS; geo-mean 1.39x -> 1.42x.
+- All suites: 84 unit tests OK; ./evaluate 0 defects over 4,381 runs (60 s, all tiers); stress 0.50 s / 0.29 s;
+  mutants 25/25.

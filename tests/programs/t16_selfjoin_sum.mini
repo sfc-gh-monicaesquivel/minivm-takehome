@@ -1,0 +1,28 @@
+; Each line with the total quantity and the largest price of its order (self-join on l_order),
+; for orders whose total quantity is at least 10, by order and line number.
+LOAD   lo, lines.l_order
+LOAD   ln, lines.l_no
+LOAD   lq, lines.l_qty
+LOAD   lp, lines.l_price
+HJOIN  a, b, lo, lo                ; each line against every line of its order
+GATHER oq, lq, b
+GATHER op, lp, b
+GROUP  g, a
+GSUM   tot, g, oq
+GMAX   top, g, op
+GFIRST f, g
+GATHER me, a, f
+GATHER o1, lo, me
+GATHER n1, ln, me
+GE     big, tot, 10
+IDX    i, big
+GATHER o2, o1, i
+GATHER n2, n1, i
+GATHER t2, tot, i
+GATHER p2, top, i
+SORT   s, o2 ASC NF, n2 ASC NF
+GATHER o3, o2, s
+GATHER n3, n2, s
+GATHER t3, t2, s
+GATHER p3, p2, s
+OUT    o3, n3, t3, p3

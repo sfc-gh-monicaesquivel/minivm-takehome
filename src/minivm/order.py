@@ -34,14 +34,16 @@ AGGREGATES = {"GCOUNT", "GCOUNTV", "GSUM", "GMIN", "GMAX", "GFIRST"}
 
 class Shadow:
     """Rank shadow of a register: `reg` holds one dense rank per element."""
-    def __init__(self, reg: str, cut: bool):
+    def __init__(self, reg: str, cut: bool, sources=frozenset()):
         self.reg = reg
         self.cut = cut          # True if a TOPK/SLICE truncated the sorted rows
+        self.sources = sources  # indexes of the SORT/TOPK instructions this order comes from
 
 
 class OrderInfo:
-    def __init__(self, program: str, ordered: bool, cut: bool, ncols: int):
+    def __init__(self, program: str, ordered: bool, cut: bool, ncols: int, sources=frozenset()):
         self.program = program  # instrumented program text
+        self.sources = sources  # SORT/TOPK instruction indexes that determine the output order
         self.ordered = ordered  # output order is specified by the program
         self.cut = cut          # the ordered output was truncated (TOPK/SLICE)
         self.ncols = ncols      # original number of OUT columns
@@ -67,9 +69,10 @@ def instrument(text: str) -> OrderInfo:
                 return shadow[r]
         return None
 
-    def rank_after_sort(pos: str, keys: List[str], cut: bool) -> Shadow:
+    def rank_after_sort(pos: str, keys: List[str], cut: bool, index: int) -> Shadow:
         """Emit code computing the dense rank of each element of `pos`."""
         prev = first_shadow(keys)
+        sources = frozenset([index]) | (prev.sources if prev is not None else frozenset())
         sorted_keys = []
         for k in keys:
             t = fresh()
@@ -83,15 +86,15 @@ def instrument(text: str) -> OrderInfo:
         g, r = fresh(), fresh()
         emit("GROUP", g, *sorted_keys)
         emit("GID", r, g)
-        return Shadow(r, cut)
+        return Shadow(r, cut, sources)
 
-    for ins in prog:
+    for index, ins in enumerate(prog):
         op, a = ins.op, ins.args
         if op == "OUT":
             sh = first_shadow([x for x in a if ir.is_register(x)])
             if sh is not None:
                 out.append(Instr("OUT", a + [sh.reg]))
-                return OrderInfo(ir.render(out), True, sh.cut, len(a))
+                return OrderInfo(ir.render(out), True, sh.cut, len(a), sh.sources)
             out.append(ins)
             return OrderInfo(ir.render(out), False, False, len(a))
 
@@ -101,7 +104,7 @@ def instrument(text: str) -> OrderInfo:
 
         if op in ("SORT", "TOPK"):
             keys = [ir.sort_key(k)[0] for k in (a[1:] if op == "SORT" else a[2:])]
-            new_shadow = rank_after_sort(a[0], keys, cut=(op == "TOPK"))
+            new_shadow = rank_after_sort(a[0], keys, cut=(op == "TOPK"), index=index)
             mono[a[0]] = False
         elif op == "GATHER":
             d, s, i = a
@@ -110,28 +113,28 @@ def instrument(text: str) -> OrderInfo:
             elif s in shadow and mono.get(i):
                 t = fresh()
                 emit("GATHER", t, shadow[s].reg, i)
-                new_shadow = Shadow(t, shadow[s].cut)
+                new_shadow = Shadow(t, shadow[s].cut, shadow[s].sources)
             mono[d] = bool(mono.get(i)) and bool(mono.get(s))
         elif op == "IDX":
             d, s = a
             if s in shadow:
                 t = fresh()
                 emit("GATHER", t, shadow[s].reg, d)
-                new_shadow = Shadow(t, shadow[s].cut)
+                new_shadow = Shadow(t, shadow[s].cut, shadow[s].sources)
             mono[d] = True
         elif op == "SLICE":
             d, s, n = a
             if s in shadow:
                 t = fresh()
                 emit("SLICE", t, shadow[s].reg, n)
-                new_shadow = Shadow(t, True)
+                new_shadow = Shadow(t, True, shadow[s].sources)
             mono[d] = bool(mono.get(s))
         elif op in ir.JOIN_OPS:
             li, ri, lk = a[0], a[1], a[2]
             if li != ri and lk in shadow:
                 t = fresh()
                 emit("GATHER", t, shadow[lk].reg, li)
-                sh = Shadow(t, shadow[lk].cut)
+                sh = Shadow(t, shadow[lk].cut, shadow[lk].sources)
                 shadow[li] = sh
                 shadow[ri] = sh
             else:
@@ -148,7 +151,7 @@ def instrument(text: str) -> OrderInfo:
                 emit("GATHER", t, sh.reg, f)
                 # the group set's shadow describes the per-group columns;
                 # the row-level shadow (for GID) is remembered separately
-                new_shadow = Shadow(t, sh.cut)
+                new_shadow = Shadow(t, sh.cut, sh.sources)
                 shadow["__rows__" + a[0]] = sh
         elif op == "GALL":
             pass

@@ -419,6 +419,202 @@ class FilterBeforeSort(Behaves):
             self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
 
 
+class SelfJoinAggregate(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["selfjoin_agg", "dce"])
+
+    # k: keys with NULLs, 1 vs 1.00 (equal), trailing space (not equal); x: values with NULLs
+    TT = {"t": {"columns": [{"name": "k", "type": "NUM"}, {"name": "s", "type": "STR"},
+                            {"name": "x", "type": "INT"}, {"name": "id", "type": "INT"}],
+                "rows": [["1", "a", 5, 1], ["1.00", "a ", None, 2], [None, "b", 7, 3], ["2", "a", 3, 4],
+                         [None, None, 9, 5], ["1.0", "b", 8, 6], ["2", None, None, 7]]}}
+    EMPTY = {"t": {"columns": TT["t"]["columns"], "rows": []}}
+
+    def shape(self, agg, key="k", nulleq=""):
+        a = f"{agg} a, g, v" if agg != "GCOUNT" else "GCOUNT a, g"
+        return (f"LOAD k, t.{key}\nLOAD x, t.x\nLOAD id, t.id\nHJOIN l, r, k, k{nulleq}\n"
+                f"GATHER v, x, r\nGROUP g, l\n{a}\nGFIRST f, g\nGATHER pos, l, f\n"
+                f"GATHER oid, id, pos\nOUT oid, a\n")
+
+    def test_every_aggregate_and_key_kind(self):
+        for agg in ("GMAX", "GMIN", "GSUM", "GCOUNTV", "GCOUNT"):
+            for key in ("k", "s"):
+                for nulleq in ("", ", NULLEQ"):
+                    src = self.shape(agg, key, nulleq)
+                    new = self.opt(src)
+                    self.assertNotIn("JOIN", new, src)
+                    for tables in (self.TT, self.EMPTY):
+                        self.assertEquivalent(src, new, tables)
+                    self.assertLess(self.cycles(new, self.TT), self.cycles(src, self.TT), src)
+
+    def test_q0006(self):
+        src = Path(os.path.join(ROOT, "examples", "programs", "q0006.mini")).read_text()
+        new = optimize(src, Schema(SCHEMA_PATH))
+        self.assertNotIn("JOIN", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH) / 2)
+
+    def test_must_not_fire(self):
+        cases = [
+            # different keys on the two sides: not a self-join
+            "LOAD k, t.k\nLOAD j, t.x\nLOAD x, t.x\nHJOIN l, r, k, j\nGATHER v, x, r\nGROUP g, l\n"
+            "GMAX a, g, v\nOUT a\n",
+            # the pair positions are output: they are needed
+            "LOAD k, t.k\nLOAD x, t.x\nHJOIN l, r, k, k\nGATHER v, x, r\nGROUP g, l\n"
+            "GMAX a, g, v\nOUT l\n",
+            # the partner column is used outside the aggregate
+            "LOAD k, t.k\nLOAD x, t.x\nHJOIN l, r, k, k\nGATHER v, x, r\nGROUP g, l\n"
+            "GMAX a, g, v\nOUT v\n",
+            # grouped by something other than the left positions
+            "LOAD k, t.k\nLOAD x, t.x\nHJOIN l, r, k, k\nGATHER v, x, r\nGROUP g, r\n"
+            "GMAX a, g, v\nOUT a\n",
+        ]
+        for src in cases:
+            new = self.opt(src)
+            self.assertIn("JOIN", new, src)
+            self.assertEquivalent(src, new, self.TT)
+
+    def test_partner_column_of_another_length_is_left_alone(self):
+        # x is from another table: GATHER x, r could fail; the rewrite must not change that
+        src = ("LOAD k, t.k\nLOAD x, u.y\nHJOIN l, r, k, k\nGATHER v, x, r\nGROUP g, l\n"
+               "GMAX a, g, v\nOUT a\n")
+        new = self.opt(src)
+        self.assertIn("JOIN", new)
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+            self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
+class SortElimination(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["sort_elim", "constraints", "dce"])
+
+    TT = SelfJoinAggregate.TT
+
+    HEAD = ("LOAD k, t.k\nLOAD x, t.x\nLOAD id, t.id\nSORT p, x DESC NL, id ASC NF\n"
+            "GATHER k1, k, p\nGATHER x1, x, p\nGATHER i1, id, p\n")
+
+    def test_total_after_sort_drops_the_sort(self):
+        # q0004's shape: sort -> filter -> one-row totals
+        src = self.HEAD + ("GT m, x1, 3\nIDX i, m\nGATHER x2, x1, i\nGALL g, x2\n"
+                           "GSUM s, g, x2\nGCOUNT n, g\nGMIN lo, g, x2\nGMAX hi, g, x2\nOUT s, n, lo, hi\n")
+        new = self.opt(src)
+        self.assertNotIn("SORT", new)
+        for tables in (self.TT, SelfJoinAggregate.EMPTY):
+            self.assertEquivalent(src, new, tables)
+        self.assertLess(self.cycles(new, self.TT), self.cycles(src, self.TT))
+
+    def test_join_after_unused_sort(self):
+        src = (self.HEAD + "LOAD k2, t.k\nLOAD id2, t.id\nHJOIN l, r, k1, k2\nGATHER a, i1, l\n"
+               "GATHER b, id2, r\nGALL g, a\nGSUM s, g, a\nGCOUNT n, g\nOUT s, n\n")
+        new = self.opt(src)
+        self.assertNotIn("SORT", new)
+        self.assertEquivalent(src, new, self.TT)
+
+    def test_must_keep_the_sort(self):
+        cases = {
+            "order reaches OUT": self.HEAD + "OUT i1, x1\n",
+            "TOPK picks rows": self.HEAD + "SLICE a, i1, 2\nOUT a\n",
+            "GFIRST picks a row": self.HEAD + "GROUP g, k1\nGFIRST f, g\nGATHER a, i1, f\nOUT a\n",
+            "GID numbers groups": self.HEAD + "GROUP g, k1\nGID d, g\nOUT d\n",
+            "positions output": self.HEAD + "GT m, x1, 3\nIDX i, m\nOUT i\n",
+            "mixed with unsorted rows": self.HEAD + "ADD z, x1, x\nGALL g, z\nGSUM s, g, z\nOUT s\n",
+            "later stable sort's ties": self.HEAD + "SORT q, k1 ASC NF\nGATHER a, i1, q\nOUT a\n",
+            # GROUP numbers groups by first appearance in the sorted order, so the
+            # output's group order comes from the sort: the program specifies it
+            "groups in sorted order": self.HEAD + "GROUP g, k1\nGSUM s, g, x1\nGCOUNT n, g\nOUT s, n\n",
+        }
+        for why, src in cases.items():
+            new = self.opt(src)
+            self.assertIn("SORT p", new.replace("__", ""), f"{why}:\n{new}")
+            self.assertEquivalent(src, new, self.TT)
+
+    def test_q0004(self):
+        src = Path(os.path.join(ROOT, "examples", "programs", "q0004.mini")).read_text()
+        new = optimize(src, Schema(SCHEMA_PATH))
+        self.assertNotIn("SORT", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+
+    def test_examples(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "examples", "programs"))):
+            src = Path(os.path.join(ROOT, "examples", "programs", name)).read_text()
+            new = self.opt(src)
+            self.assertEquivalent(src, new, DATA_PATH)
+            self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
+class JoinChoice(Behaves):
+    def opt(self, src):
+        return optimize(src, Schema(SCHEMA_PATH), passes=["join_choice"])
+
+    @staticmethod
+    def big_tables(n_left, n_right, null_every=0):
+        rows = lambda n, off: [[(None if null_every and i % null_every == 0 else f"r{i % 7}"), i + off]
+                               for i in range(n)]
+        col = [{"name": "k", "type": "STR"}, {"name": "v", "type": "INT"}]
+        return {"customers": {"columns": [{"name": "c_region", "type": "STR"}, {"name": "c_id", "type": "INT"}],
+                              "rows": rows(n_left, 0)},
+                "suppliers": {"columns": [{"name": "s_region", "type": "STR"}, {"name": "s_id", "type": "INT"}],
+                              "rows": rows(n_right, 1000)}}
+
+    SRC = ("LOAD a, customers.c_region\nLOAD x, customers.c_id\nLOAD b, suppliers.s_region\n"
+           "LOAD y, suppliers.s_id\n{op} l, r, a, b{flag}\nGATHER p, x, l\nGATHER q, y, r\nOUT p, q\n")
+
+    def test_nljoin_becomes_hjoin_on_larger_tables(self):
+        # customers has 12 rows and suppliers 3 in the stats; t04's shape
+        src = Path(os.path.join(ROOT, "tests", "programs", "t04_nljoin_nulleq.mini")).read_text()
+        new = self.opt(src)
+        self.assertIn("HJOIN", new)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLess(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+
+    def test_same_results_with_and_without_nulleq(self):
+        for flag in ("", ", NULLEQ"):
+            src = self.SRC.format(op="NLJOIN", flag=flag)
+            new = src.replace("NLJOIN", "HJOIN")
+            for tables in (self.big_tables(40, 30, null_every=4), self.big_tables(0, 5),
+                           self.big_tables(3, 0)):
+                self.assertEquivalent(src, new, tables)
+                self.assertEquivalent(new, src, tables)
+
+    def test_errors_are_the_same(self):
+        # STR keys against INT keys: both algorithms must fail
+        src = ("LOAD a, customers.c_region\nLOAD b, suppliers.s_id\nNLJOIN l, r, a, b\nOUT l\n")
+        tables = self.big_tables(3, 3)
+        a, aerr = run(src, tables)
+        b, berr = run(src.replace("NLJOIN", "HJOIN"), tables)
+        self.assertIsNone(a)
+        self.assertIsNone(b)
+
+    def test_tiny_table_prefers_nljoin(self):
+        # categories has 4 rows: pairing 86 lines with 4 categories by NLJOIN is cheaper
+        src = ("LOAD c, lines.l_prod\nLOAD k, products.p_id\nLOAD n, products.p_name\n"
+               "HJOIN l, r, c, k\nGATHER a, n, r\nOUT a\n")
+        new = self.opt(src)
+        self.assertEquivalent(src, new, DATA_PATH)
+        self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH))
+        src2 = ("LOAD c, products.p_cat\nLOAD k, categories.k_id\nLOAD n, categories.k_name\n"
+                "HJOIN l, r, c, k\nGATHER a, n, r\nOUT a\n")
+        new2 = self.opt(src2)
+        self.assertIn("NLJOIN", new2)
+        self.assertEquivalent(src2, new2, DATA_PATH)
+        self.assertLess(self.cycles(new2, DATA_PATH), self.cycles(src2, DATA_PATH))
+
+    def test_every_switch_is_cheaper_on_the_examples(self):
+        for d in ("examples/programs", "tests/programs"):
+            for name in sorted(os.listdir(os.path.join(ROOT, d))):
+                if not name.endswith(".mini") or name.startswith("u01"):
+                    continue
+                src = Path(os.path.join(ROOT, d, name)).read_text()
+                new = self.opt(src)
+                self.assertEquivalent(src, new, DATA_PATH)
+                self.assertLessEqual(self.cycles(new, DATA_PATH), self.cycles(src, DATA_PATH), name)
+
+
 class Driver(unittest.TestCase):
     def test_invalid_input_is_returned_unchanged(self):
         for src in ("LOAD a, t.k\n", "garbage here\n", "OUT x\n"):
