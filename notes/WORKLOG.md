@@ -252,3 +252,15 @@ the rest of this session's commands ran in background shells.
 - Added notes/GIT_HISTORY.md, generated from git log (summary table + per-commit files and line counts).
 - notes/AI_USAGE.md restructured: model/tool table, a section for the measured /stats numbers (to be pasted
   by the user: /stats is a chat command the agent can't run), and the agent's per-block estimates (~1.44M).
+
+## 2026-12-07: Session 1 (measured AI usage; commit cd70eef)
+- /stats is not a command this Cortex Code client recognizes (it comes through as text). Found this
+  session's usage in the on-disk session file, `responseMetadata.usage` in
+  ~/.snowflake/cortex/conversations/.../efd14093-cead-4aec-84ec-b137176ce0aa.json.
+  - 39 requests, 571,841 input tokens at the end (mostly read from cache: 571,243/571,841), 127 output
+    tokens (last request only; the history log has no per-request totals).
+  - ~27.5 estimated Snowflake credits for the day (snowwork_user_daily_estimated_credits), possibly
+    including other Cortex Code sessions from the same day.
+  - The record keeps only the last request's context size, not a cumulative total. So the token sum for
+    the session is only estimated (~1.44M from the per-block guesses).
+  - Also found the session transcript: .history.jsonl (2.1 MB, 641 lines).

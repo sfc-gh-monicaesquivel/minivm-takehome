@@ -7,24 +7,30 @@
 
 No other AI tools or models were used.
 
-## Measured usage (`/stats`)
-`/stats` is a Cortex Code chat command, so its numbers have to be pasted
-here from the session; the agent can't run it itself.
+## Measured usage
+`/stats` is a chat command that wasn't available in this Cortex Code client
+(it arrived as plain text). The numbers below are read directly from Cortex
+Code's own session record,
+`~/.snowflake/cortex/conversations/<project>/efd14093-cead-4aec-84ec-b137176ce0aa.json`
+(field `responseMetadata.usage`), at the end of the session on 2026-12-07.
 
-<!-- Paste the output of /stats below this line, unedited. -->
+| Measure | Value | Notes |
+|---|---|---|
+| Orchestration model | claude-opus-5-5 | did all the work |
+| Guardrail model | cygnal-qwen3-8b-032026 | small safety check Cortex Code runs per request (669 in / 6 out tokens on the last one) |
+| Requests in the session | 39 | `requestCount` |
+| Context size at the end | 571,841 input tokens (571,243 read from cache, 596 written, 2 uncached) | the last request's input; the record does not keep a running total |
+| Daily estimated credits | **27.50** (of a 1,200 daily limit) | `snowwork_user_daily_estimated_credits`: per user per day, so it may include other Cortex Code sessions that day |
 
-> **TODO (Monica):** run `/stats` in the Cortex Code session and paste its output here.
+What the record does **not** contain: a cumulative token total for the session
+(the history log has no per-request usage). So the best measured indicator of
+spend is the **~27.5 estimated credits** for the day; total tokens are only
+estimated below.
 
-| Measure | Value |
-|---|---|
-| Input tokens | _from /stats_ |
-| Output tokens | _from /stats_ |
-| Total tokens | _from /stats_ |
-| Cost / credits | _from /stats_ |
-
-## Agent's own estimates per work block (before measured numbers were available)
-These are the agent's guesses, kept for the record; the measured numbers above
-replace them.
+## Agent's own estimates per work block
+These are the agent's guesses, kept for the record. With most input served
+from cache (above), the token count is dominated by re-reading the growing
+conversation on each request.
 
 | Block | Used for | Estimate |
 |---|---|---|
