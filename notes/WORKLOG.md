@@ -246,3 +246,9 @@ the rest of this session's commands ran in background shells.
 - Bench: t04 1.13x, q0001 4.41x, t11 1.15x, u01 1.74x; 25 PASS; geo-mean 1.39x -> 1.42x.
 - All suites: 84 unit tests OK; ./evaluate 0 defects over 4,381 runs (60 s, all tiers); stress 0.50 s / 0.29 s;
   mutants 25/25.
+
+## 2026-12-07: Session 1 (commit e2ca663; git history note; AI usage)
+- Committed and pushed the self-join rewrite, sort elimination and join choice (e2ca663).
+- Added notes/GIT_HISTORY.md, generated from git log (summary table + per-commit files and line counts).
+- notes/AI_USAGE.md restructured: model/tool table, a section for the measured /stats numbers (to be pasted
+  by the user: /stats is a chat command the agent can't run), and the agent's per-block estimates (~1.44M).

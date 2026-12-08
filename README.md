@@ -14,7 +14,8 @@ program so it costs fewer cycles while returning the same results, and
 - `tests/`: unit tests, extra corpus programs (`tests/programs/`), one script per mutant/control (`tests/mutants/NAME.py`, reads a program from a file or stdin)
 - `scripts/mutants.sh`: runner; loops over `tests/mutants/*.py` and reports which checks passed
 - `notes/WORKLOG.md`: running log of decisions and progress
-- `notes/AI_USAGE.md`: AI models used and rough token/spend
+- `notes/AI_USAGE.md`: AI models used and token/spend (paste `/stats` output there)
+- `notes/GIT_HISTORY.md`: commit-by-commit history generated from `git log`
 - `ai-sessions/`: raw, unedited AI session files
 - `docs/PLAN.md`: task list and what I'd do with a few days and unlimited compute
 
