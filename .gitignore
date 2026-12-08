@@ -6,3 +6,7 @@ bin/
 __pycache__/
 *.pyc
 /tmp/
+
+# Raw AI session files: shipped in the zip, kept out of git
+ai-sessions/*.json
+ai-sessions/*.jsonl

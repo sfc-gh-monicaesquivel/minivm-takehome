@@ -308,3 +308,8 @@ the rest of this session's commands ran in background shells.
 - All suites after D9/D13: ALL CHECKS PASSED (103 unit tests; 26 programs PASS, geo-mean 1.48x; 8 provided
   programs 1.93x; ./evaluate 0 defects over 4,557 runs; mutants 25/25); 20k stress 0.50 s / 0.28 s.
   README example outputs refreshed from new runs (q0007 now 642 cycles, 4.04x).
+
+## 2026-12-07: Session 1 (delivery)
+- Committed D9/D13 (1d332e9). Copied the raw session files (.json and .history.jsonl, byte-identical) into
+  ai-sessions/ and git-ignored them, as the user asked: they ship in the zip only.
+- Built the delivery zip without bin/, caches or macOS metadata (see below).

@@ -49,5 +49,15 @@ conversation on each request.
 | | **Total (estimate)** | **~1.64M tokens** |
 
 ## Raw sessions
-The raw, unedited session transcripts go in `ai-sessions/` (exported from
-Cortex Code; the agent can't export them itself).
+In the delivered zip, `ai-sessions/` contains the raw, unedited session files,
+copied byte for byte from Cortex Code's own store
+(`~/.snowflake/cortex/conversations/<project>/`):
+- `efd14093-cead-4aec-84ec-b137176ce0aa.history.jsonl`: the complete message
+  history of the session (every prompt, response and tool call);
+- `efd14093-cead-4aec-84ec-b137176ce0aa.json`: the session record, including
+  the usage numbers above;
+- `FDE-Take-Home-Assignment-Breakdown.chat.md`: a readable chat export, also
+  committed to git.
+
+The two raw files are listed in `.gitignore`: they are shipped in the zip but
+kept out of the git repository.

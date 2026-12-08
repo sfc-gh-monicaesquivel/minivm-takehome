@@ -275,4 +275,4 @@ python3 tests/mutants/drop_sort.py < examples/programs/q0007.mini            # s
 | `docs/` | the MiniVM spec from the assignment, and `PLAN.md` (task list and the few-days plan) |
 | `examples/` | the provided programs, data, schema and expected outputs |
 | `notes/` | `WORKLOG.md` (decisions and progress), `AI_USAGE.md` (models, tokens, credits), `GIT_HISTORY.md` |
-| `ai-sessions/` | raw, unedited AI session files |
+| `ai-sessions/` | raw, unedited AI session files (`.json`, `.history.jsonl`: in the zip, not in git) and a readable chat export |
