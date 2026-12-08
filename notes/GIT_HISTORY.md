@@ -1,6 +1,6 @@
 # Git history
 
-Generated from `git log` on 2026-12-07 18:46 CST. Regenerate with:
+Generated from `git log` on 2026-12-07 20:01 CST. Regenerate with:
 
 ```sh
 git log --reverse --stat --format="### %h %ad%n%n%s%n%n%b" --date=format:"%Y-%m-%d %H:%M"
@@ -23,6 +23,11 @@ Remote: https://github.com/sfc-gh-monicaesquivel/minivm-takehome (private).
 | 9 | `9880ea7` | 2026-12-07 17:18 | Add optimizer (dependency model + 4 verified rules) and per-program results table | 25 | +1646 / -102 |
 | 10 | `fa21dc1` | 2026-12-07 17:51 | Add constraint-based simplification (D5), filter before sort (D6) and an unseen-schema test program | 12 | +630 / -35 |
 | 11 | `e2ca663` | 2026-12-07 18:46 | Add self-join aggregate rewrite, sort elimination and join algorithm choice | 10 | +712 / -25 |
+| 12 | `cd70eef` | 2026-12-07 18:47 | Add git history note and restructure AI usage notes for /stats numbers | 4 | +362 / -15 |
+| 13 | `e80bcb7` | 2026-12-07 18:54 | Fill in measured AI usage from session file: 27.5 credits, 571k context tokens, 39 requests | 2 | +36 / -18 |
+| 14 | `ba8fe22` | 2026-12-07 19:36 | Add validation tests, opcode coverage, run_all_tests.sh and a step-by-step README | 10 | +5000 / -63 |
+| 15 | `1d332e9` | 2026-12-07 19:59 | Add first-n/TOPK rule (D9) and foreign-key lookup joins (D13) | 9 | +430 / -51 |
+| 16 | `a15e111` | 2026-12-07 20:01 | Keep raw session files out of git (shipped in the zip); document them | 4 | +22 / -3 |
 
 ## Details
 
@@ -309,3 +314,87 @@ All suites green: 84 unit tests, ./evaluate 0 defects over 4,381 runs, mutants 2
  tests/programs/t16_selfjoin_sum.mini |  28 +++++
  tests/test_optimizer.py              | 196 +++++++++++++++++++++++++++++++++++
  10 files changed, 712 insertions(+), 25 deletions(-)
+### cd70eef  2026-12-07 18:47
+
+**Add git history note and restructure AI usage notes for /stats numbers**
+
+
+
+
+ README.md            |   3 +-
+ notes/AI_USAGE.md    |  57 +++++++---
+ notes/GIT_HISTORY.md | 311 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ notes/WORKLOG.md     |   6 +
+ 4 files changed, 362 insertions(+), 15 deletions(-)
+### e80bcb7  2026-12-07 18:54
+
+**Fill in measured AI usage from session file: 27.5 credits, 571k context tokens, 39 requests**
+
+
+
+
+ notes/AI_USAGE.md | 42 ++++++++++++++++++++++++------------------
+ notes/WORKLOG.md  | 12 ++++++++++++
+ 2 files changed, 36 insertions(+), 18 deletions(-)
+### ba8fe22  2026-12-07 19:36
+
+**Add validation tests, opcode coverage, run_all_tests.sh and a step-by-step README**
+
+tests/test_validation.py: optimized examples match examples/expected exactly (G2), opcode table matches
+the docs index (A4), every opcode used by the corpus (B1, new t17_gid_ne for GID/NE), cost formulas
+equal minivm's cycles (D10). scripts/run_all_tests.sh runs unit tests, bench, evaluator and mutants;
+scripts/coverage.py reports opcode use; --programs accepts single files. README rewritten with real
+outputs; PLAN script/test references fixed and the 1.5x target relabeled as self-chosen.
+Full suite: 92 unit tests, 26 programs PASS, ./evaluate 0 defects over 4,557 runs, mutants 25/25.
+
+
+
+
+ README.md                                          |  311 +-
+ .../FDE-Take-Home-Assignment-Breakdown.chat.md     | 4397 ++++++++++++++++++++
+ docs/PLAN.md                                       |   53 +-
+ notes/WORKLOG.md                                   |   26 +
+ scripts/bench.py                                   |    4 +-
+ scripts/coverage.py                                |   40 +
+ scripts/run_all_tests.sh                           |   45 +
+ src/minivm/evaluator.py                            |   24 +-
+ tests/programs/t17_gid_ne.mini                     |   18 +
+ tests/test_validation.py                           |  145 +
+ 10 files changed, 5000 insertions(+), 63 deletions(-)
+### 1d332e9  2026-12-07 19:59
+
+**Add first-n/TOPK rule (D9) and foreign-key lookup joins (D13)**
+
+D9 takes the first n rows before gathering and uses TOPK only where its worst case can't exceed
+SORT's best case (TOPK's cost depends on input order: measured 537 vs 489 on 31 payments).
+D13 uses refs + key + not_null: each left row matches exactly one right row, so left positions are
+IOTA, the matched key is the left key, and a few rows' lookups join only their keys.
+Against the baseline: 7 programs improved, 19 unchanged, 0 regressed (t09 1.66x, t10 1.76x,
+q0001 5.25x). 8 provided programs 1.93x, all 26 1.48x. 103 unit tests, ./evaluate 0 defects
+over 4,557 runs, mutants 25/25.
+
+
+
+
+ README.md                     |  72 +++++++++++-----------
+ docs/PLAN.md                  |  47 ++++++++++----
+ notes/AI_USAGE.md             |   3 +-
+ notes/WORKLOG.md              |  18 ++++++
+ src/minivm/facts.py           |   3 +-
+ src/minivm/passes/__init__.py |   6 +-
+ src/minivm/passes/fk_join.py  | 104 +++++++++++++++++++++++++++++++
+ src/minivm/passes/topk.py     |  89 +++++++++++++++++++++++++++
+ tests/test_optimizer.py       | 139 ++++++++++++++++++++++++++++++++++++++++++
+ 9 files changed, 430 insertions(+), 51 deletions(-)
+### a15e111  2026-12-07 20:01
+
+**Keep raw session files out of git (shipped in the zip); document them**
+
+
+
+
+ .gitignore        |  4 ++++
+ README.md         |  2 +-
+ notes/AI_USAGE.md | 14 ++++++++++++--
+ notes/WORKLOG.md  |  5 +++++
+ 4 files changed, 22 insertions(+), 3 deletions(-)
