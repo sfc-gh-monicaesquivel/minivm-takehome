@@ -264,3 +264,29 @@ the rest of this session's commands ran in background shells.
   - The record keeps only the last request's context size, not a cumulative total. So the token sum for
     the session is only estimated (~1.44M from the per-block guesses).
   - Also found the session transcript: .history.jsonl (2.1 MB, 641 lines).
+- Relabeled the 1.5x geometric-mean speed-up in docs/PLAN.md as a self-chosen stretch target (the assignment only
+  says "noticeably faster", with no number); the earlier requirements check called #7 "partly met" against
+  that target. Also marked the D10 +-25% cost-estimate threshold as self-chosen.
+- README rewritten as step-by-step usage with real captured outputs: setup, one program (optimize, compare,
+  bench, evaluate), the 8 provided programs, all tests (new scripts/run_all_tests.sh: unit tests + bench +
+  evaluator + mutants, QUICK=1 skips mutants), how to read the table, what a failure looks like.
+- --programs in ./evaluate and scripts/bench.py now also accepts a single .mini file.
+
+## 2026-12-07: Session 1 (plan text fixed; validations added; NOT committed, awaiting review)
+- docs/PLAN.md: script names fixed (bench.sh -> bench.py, ci.sh -> run_all_tests.sh); validation lines that
+  named test files never created (test_parser, test_roundtrip, test_opcodes, test_schema, test_driver,
+  test_runner, test_compare, test_cost) now point at where those tests actually live.
+- New tests/test_validation.py, one class per plan item:
+  - G2 ExpectedResults: optimized q0001-q0008 give exactly examples/expected/*.json (rows and ncols),
+    with cycles <= expected.
+  - A4 OpcodeTable: opcodes.ALL equals the 57 opcodes in the docs index.
+  - B1 Coverage: every opcode used by >= 1 corpus program; new scripts/coverage.py reports it.
+    Added tests/programs/t17_gid_ne.mini, because GID and NE were never used (57/57 now).
+  - D10 CostModel: cost.py's element-wise formulas (22 instructions), GATHER, and join_choice's NLJOIN/HJOIN
+    formulas (INT and STR keys) equal bin/minivm's cycles exactly. Checked it isn't vacuous: CAT 123 = 123,
+    DIV 46 = 46, EQ 32 = 32; a wrong result-byte count (116) would fail.
+  - D10's self-chosen "whole-program estimate within +-25%" goal was replaced: no rule uses a whole-program
+    estimate, only per-instruction comparisons, which are now tested exactly.
+- Full suite after these changes: ALL CHECKS PASSED (92 unit tests; 26 programs PASS, geo-mean 1.40x
+  because t17 adds a 1.00x program; ./evaluate 0 defects over 4,557 runs; mutants 25/25). README updated
+  with that run's output and the 26-program counts; coverage.py added to its command table.

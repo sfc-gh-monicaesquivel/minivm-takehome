@@ -1,39 +1,278 @@
 # MiniVM take-home: optimizer + evaluator
 
-Assignment: write `./optimize program.mini schema.json`, which rewrites a MiniVM
-program so it costs fewer cycles while returning the same results, and
-`./evaluate OPTIMIZER`, which finds defects in any optimizer.
+- **`./optimize program.mini schema.json`** prints a rewritten MiniVM program that
+  returns the same results in fewer cycles.
+- **`./evaluate OPTIMIZER`** checks any optimizer with that interface: it exits `0`
+  if it finds no defects and `1` if it finds any.
 
-- `docs/`: the MiniVM spec that came with the assignment
-- `examples/`: the sample programs, data, schema and expected outputs
-- `optimize`: the optimizer (`src/minivm/optimizer.py`; rules in `src/minivm/passes/`)
-- `evaluate`: finds defects in any optimizer (see below)
-- `src/minivm/`: parser (`ir.py`), dependency model (`deps.py`), structural checks (`validate.py`),
-  size/type/cost estimates (`sizes.py`, `types.py`, `cost.py`), schema loader, order analysis (`order.py`), result comparer
-  (`compare.py`), data generator (`datagen.py`), evaluator driver (`evaluator.py`)
-- `tests/`: unit tests, extra corpus programs (`tests/programs/`), one script per mutant/control (`tests/mutants/NAME.py`, reads a program from a file or stdin)
-- `scripts/mutants.sh`: runner; loops over `tests/mutants/*.py` and reports which checks passed
-- `notes/WORKLOG.md`: running log of decisions and progress
-- `notes/AI_USAGE.md`: AI models used and token/spend (paste `/stats` output there)
-- `notes/GIT_HISTORY.md`: commit-by-commit history generated from `git log`
-- `ai-sessions/`: raw, unedited AI session files
-- `docs/PLAN.md`: task list and what I'd do with a few days and unlimited compute
+Both are plain `sh` wrappers around Python 3 (standard library only).
 
-`bin/minivm` isn't included (no binaries allowed). To run anything, put the
-provided builds in `bin/`.
+---
 
-## Requirements
-- `/bin/sh` and `python3` (3.8 or later, standard library only)
+## 1. Setup (once)
 
-## Usage
+1. **Python 3.8 or later** (`python3 --version`). Nothing to install.
+2. **Put the MiniVM builds in `bin/`.** They aren't in this repo, because the
+   assignment forbids binaries. Copy the `bin/` folder from the assignment bundle
+   so that `bin/minivm` and the `bin/minivm-<os>-<arch>` builds are there.
+3. **Check it works:**
+   ```sh
+   bin/minivm examples/programs/q0007.mini examples/data.json
+   ```
+   ```text
+   {"ncols":3,"rows":[[10,"469.88"," shipped"],[14,"398.83"," open"],[5,"56.70"," shipped"]],"cycles":2596}
+   ```
+
+All commands below are run from this folder (the one containing `optimize`).
+
+---
+
+## 2. Run one program
+
+### 2a. Optimize it
 ```sh
-./evaluate ./optimize            # exit 0 = no defects found, 1 = defects; results table on stderr
-./evaluate ./optimize -v --keep-going --seeds 50 --budget 110
-python3 -m unittest discover tests
-python3 scripts/bench.py         # results table: test, cycles, run times, factor per program
-python3 scripts/profile.py examples/programs/q0001.mini   # costliest instructions
-MINIVM_PASSES=dce,cse ./evaluate ./optimize              # test some rules on their own
-sh scripts/mutants.sh            # PASS/FAIL per mutant (must be caught) and control (must not be)
-sh scripts/mutants.sh drop_sort  # just one
-python3 tests/mutants/drop_sort.py < examples/programs/q0007.mini   # see a mutation
+./optimize examples/programs/q0007.mini examples/schema.json > /tmp/q0007.opt.mini
 ```
+It prints only the optimized program. The first lines of `/tmp/q0007.opt.mini`:
+```text
+LOAD r1, orders.o_id
+LOAD r3, orders.o_date
+LOAD r4, orders.o_amt
+LOAD r6, orders.o_status
+LOAD r7, orders.o_note
+YEAR __f0, r3
+EQ __f1, __f0, 2023
+MONTH __f2, r3
+EQ __f3, __f2, 7
+AND __f4, __f1, __f3
+IDX __f5, __f4
+GATHER __f6, r4, __f5
+GATHER __f7, r1, __f5
+SORT __f8, __f6 DESC NL, __f7 ASC NF
+...
+OUT r40, r43, r47
+```
+Here the filter (July 2023) now runs **before** the sort. The original sorted
+every order first.
+
+### 2b. Compare original and optimized
+```sh
+bin/minivm examples/programs/q0007.mini examples/data.json
+bin/minivm /tmp/q0007.opt.mini          examples/data.json
+```
+```text
+{"ncols":3,"rows":[[10,"469.88"," shipped"],[14,"398.83"," open"],[5,"56.70"," shipped"]],"cycles":2596}
+{"ncols":3,"rows":[[10,"469.88"," shipped"],[14,"398.83"," open"],[5,"56.70"," shipped"]],"cycles":663}
+```
+The rows are the same and the cycles go from 2,596 to 663.
+
+### 2c. Benchmark one program (quick: example data only)
+```sh
+python3 scripts/bench.py --programs examples/programs/q0007.mini
+```
+```text
+bench: results per program (example data)
+program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
+-------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
+q0007    PASS     1         2596         663          7.0         7.4   3.92x      83
+1 PASS; cycles factor geometric mean 3.92x, min 3.92x, max 3.92x; run time 7 ms -> 7 ms total
+```
+
+### 2d. Evaluate one program (thorough: 176 datasets, about 2 seconds)
+```sh
+./evaluate ./optimize --programs examples/programs/q0007.mini
+```
+```text
+evaluate: results per program (cycles and run times on the example data)
+program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
+-------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
+q0007    PASS   176         2596         663          6.7         6.7   3.92x      65
+1 PASS; cycles factor geometric mean 3.92x, min 3.92x, max 3.92x; run time 7 ms -> 7 ms total
+checked 176 runs (91 with non-empty results), skipped 0 (original errored), 0 defect(s), 1.6s
+tiers run: optimizer > static > data:real > data:empty > data:single > data:small > data:nulls > data:dupes > data:boundary > data:wide
+```
+Exit status `0`: no defects.
+
+`--programs` takes a single `.mini` file or a folder, and can be repeated. A
+program can bring its own tables: `NAME.schema.json` and `NAME.data.json` next to
+`NAME.mini` are used instead of the example ones (see `tests/programs/u01_emp_dept.*`).
+
+---
+
+## 3. Run the 8 programs provided with the assignment
+
+### 3a. Benchmark (about 2 seconds)
+```sh
+python3 scripts/bench.py --programs examples/programs
+```
+```text
+bench: results per program (example data)
+program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
+-------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
+q0001    PASS     1        13766        3121          7.2         6.5   4.41x     125
+q0002    PASS     1         3617        3507          6.9         6.9   1.03x      65
+q0003    PASS     1         8562        7842          7.2         7.1   1.09x      61
+q0004    PASS     1        18442       10668          6.8         7.0   1.73x      71
+q0005    PASS     1         5518        4439          6.9         7.3   1.24x      68
+q0006    PASS     1         6338        2159          7.7         6.9   2.94x      63
+q0007    PASS     1         2596         663          7.2         6.6   3.92x      65
+q0008    PASS     1         1524        1249          7.0         7.0   1.22x      64
+8 PASS; cycles factor geometric mean 1.87x, min 1.03x, max 4.41x; run time 57 ms -> 55 ms total
+```
+
+### 3b. Evaluate (about 15–20 seconds)
+```sh
+./evaluate ./optimize --programs examples/programs
+```
+```text
+evaluate: results per program (cycles and run times on the example data)
+program  test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
+-------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
+q0001    PASS   176        13766        3121          6.4         6.6   4.41x     146
+q0002    PASS   176         3617        3507          6.5         6.7   1.03x     147
+q0003    PASS   176         8562        7842          6.7         7.0   1.09x     137
+q0004    PASS   176        18442       10668          6.5         6.6   1.73x     149
+q0005    PASS   176         5518        4439          6.6         6.7   1.24x     154
+q0006    PASS   176         6338        2159          8.2         7.7   2.94x     132
+q0007    PASS   176         2596         663          6.8         6.8   3.92x     156
+q0008    PASS   176         1524        1249          7.6         8.7   1.22x     118
+8 PASS; cycles factor geometric mean 1.87x, min 1.03x, max 4.41x; run time 55 ms -> 57 ms total
+checked 1408 runs (829 with non-empty results), skipped 0 (original errored), 0 defect(s), 16.2s
+tiers run: optimizer > static > data:real > data:empty > data:single > data:small > data:nulls > data:dupes > data:boundary > data:wide
+```
+
+---
+
+## 4. Run all tests
+
+### 4a. Everything in one command (about 6–8 minutes)
+```sh
+sh scripts/run_all_tests.sh
+```
+It runs four checks and exits `0` only if all pass:
+1. unit tests;
+2. the benchmark on all 26 programs;
+3. the evaluator on all 26 programs;
+4. the mutant suite.
+
+The output, with the benchmark table shortened:
+```text
+== 1/4 unit tests
+Ran 92 tests in 37.865s
+
+OK
+PASS  unit tests   Ran 92 tests in 37.865s
+== 2/4 benchmark (scripts/bench.py)
+bench: results per program (example data)
+program               test  runs  orig cycles  opt cycles  orig run ms  opt run ms  factor  opt ms
+--------------------  ----  ----  -----------  ----------  -----------  ----------  ------  ------
+q0001                 PASS     1        13766        3121          6.7         6.5   4.41x      64
+...
+t17_gid_ne            PASS     1          750         750          7.1         6.9   1.00x      59
+u01_emp_dept          PASS     1          430         247          6.0         6.1   1.74x      61
+26 PASS; cycles factor geometric mean 1.40x, min 1.00x, max 4.41x; run time 177 ms -> 173 ms total
+PASS  benchmark    26 PASS; cycles factor geometric mean 1.40x, min 1.00x, max 4.41x; run time 177 ms -> 173 
+== 3/4 evaluator (./evaluate ./optimize)
+checked 4557 runs (2877 with non-empty results), skipped 19 (original errored), 0 defect(s), 69.3s
+tiers run: optimizer > static > data:real > data:empty > data:single > data:small > data:nulls > data:dupes > data:boundary > data:wide
+PASS  evaluator    checked 4557 runs (2877 with non-empty results), skipped 19 (original errored), 0 defect(s
+== 4/4 mutant suite (scripts/mutants.sh)
+25 passed, 0 failed
+PASS  mutants      25 passed, 0 failed
+
+ALL CHECKS PASSED
+```
+`QUICK=1 sh scripts/run_all_tests.sh` skips the mutant suite and takes about 1–2 minutes.
+
+### 4b. The same checks one at a time
+| Check | Command | Time | Passes when |
+|---|---|---|---|
+| Unit tests | `python3 -m unittest discover tests` | ~40 s | `OK` |
+| Benchmark, all 26 programs | `python3 scripts/bench.py` | ~3 s | every row `PASS`, none slower |
+| Evaluator, all 26 programs | `./evaluate ./optimize` | ~60–80 s (limit 120 s) | `0 defect(s)`, exit `0` |
+| Mutant suite | `sh scripts/mutants.sh` | ~4–5 min | `25 passed, 0 failed` |
+| Opcode coverage of the corpus | `python3 scripts/coverage.py` | <1 s | `57/57 opcodes used` |
+| One mutant | `sh scripts/mutants.sh drop_sort` | seconds | `PASS` |
+
+The 26 programs are the 8 provided ones (`examples/programs/`) plus 18 written for
+this work (`tests/programs/`). Some of those were made to be hard or impossible to
+speed up, which is why the geometric mean over all of them is lower than over
+the 8 provided ones (1.87×).
+
+---
+
+## 5. Reading the results table
+
+| Column | Meaning |
+|---|---|
+| `program` | the program's name |
+| `test` | `PASS`; `FAIL (tier)`; `stopped` (a defect in another program ended the run first); or `partial` (the time budget ran out) |
+| `runs` | datasets compared; `+N skip` = datasets where the **original** program errors, so anything goes |
+| `orig cycles` / `opt cycles` | cycles on the example data (what the assignment measures) |
+| `orig run ms` / `opt run ms` | wall-clock time of `bin/minivm`, median of 3. About 6–8 ms for both, because starting the process dominates on these small tables; cycles are the meaningful measure. |
+| `factor` | original ÷ optimized cycles |
+| `opt ms` | how long `./optimize` took on that program (limit 1,000 ms) |
+
+**What a failure looks like.** This is a deliberately broken optimizer that drops a
+filter (`tests/mutants/drop_filter.py`):
+```sh
+./evaluate ./my_broken_optimizer --programs examples/programs
+```
+```text
+program  test              runs  orig cycles  opt cycles  ...  factor
+q0001    FAIL (data:real)     1        13766       16622  ...   0.83x
+q0002    FAIL (data:real)     1         3617       23209  ...   0.16x
+...
+q0006    stopped              1         6338        6338  ...   1.00x
+...
+7 FAIL, 1 stopped; cycles factor geometric mean 0.67x, min 0.16x, max 1.00x; ...
+checked 8 runs (1 with non-empty results), skipped 0 (original errored), 7 defect(s), 0.9s
+tiers run: optimizer > static > data:real
+DEFECT examples/programs/q0007.mini: [tier data:real] results differ on real (ordered): row count differs: expected 3, got 5
+  reproduce: bin/minivm /var/folders/.../examples_programs_q0007.mini.opt.mini .../examples/data.json
+...
+```
+Exit status `1`. Every `DEFECT` line says what differs, and gives a `reproduce:`
+command for that dataset.
+
+### How the evaluator checks
+It runs its checks in tiers, cheapest first, and stops at the first tier that
+finds a defect:
+1. **optimizer:** crashes, no output, or more than 1 s;
+2. **static:** the optimized program is malformed;
+3. **data**, then one tier per dataset kind: the real data, then generated
+   datasets that obey the schema's constraints (empty, single, small, nulls,
+   dupes, boundary, wide).
+
+**What counts as a defect:**
+- **row order:** only enforced when the program's `SORT`/`TOPK` sets it, and tied rows may come in any order;
+- **numbers:** must agree within 1e-6 relative;
+- **errors:** if the original errors on a dataset, anything goes.
+
+---
+
+## 6. Other useful commands
+```sh
+python3 scripts/profile.py examples/programs/q0001.mini        # costliest instructions of a program
+MINIVM_PASSES=dce,cse ./evaluate ./optimize                    # test only some optimizer rules
+MINIVM_DEBUG=1 ./optimize examples/programs/q0001.mini examples/schema.json   # log rules that were skipped
+python3 tests/mutants/drop_sort.py < examples/programs/q0007.mini            # see what a mutant does
+./evaluate ./optimize -v --keep-going --seeds 50 --budget 110                # more datasets, report all defects
+```
+
+---
+
+## 7. What's in the repo
+| Path | Contents |
+|---|---|
+| `optimize`, `evaluate` | the two entry points (`sh` wrappers) |
+| `src/minivm/optimizer.py`, `src/minivm/passes/` | the optimizer and its rewrite rules (one file per rule) |
+| `src/minivm/evaluator.py`, `datagen.py`, `compare.py`, `order.py` | the evaluator: driver, data generator, result comparer, order analysis |
+| `src/minivm/deps.py`, `facts.py`, `validate.py`, `ir.py` | dependency model, schema facts, structural checks, parser |
+| `src/minivm/sizes.py`, `types.py`, `cost.py`, `report.py` | size, type and cost estimates; the results table |
+| `tests/` | unit tests (`test_validation.py`: expected files, opcode table, coverage, cost model), 18 extra programs (`tests/programs/`), one script per mutant (`tests/mutants/`) |
+| `scripts/` | `run_all_tests.sh`, `bench.py`, `mutants.sh`, `coverage.py`, `profile.py` |
+| `docs/` | the MiniVM spec from the assignment, and `PLAN.md` (task list and the few-days plan) |
+| `examples/` | the provided programs, data, schema and expected outputs |
+| `notes/` | `WORKLOG.md` (decisions and progress), `AI_USAGE.md` (models, tokens, credits), `GIT_HISTORY.md` |
+| `ai-sessions/` | raw, unedited AI session files |

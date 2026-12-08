@@ -1,6 +1,6 @@
 """Benchmark ./optimize on the corpus with the example data.
 
-    python3 scripts/bench.py [OPTIMIZER] [--programs DIR ...]
+    python3 scripts/bench.py [OPTIMIZER] [--programs DIR_OR_FILE ...]
 
 A program may bring its own tables: NAME.schema.json and NAME.data.json next
 to NAME.mini are used instead of the example schema and data (as in ./evaluate).
@@ -40,7 +40,7 @@ def main():
     args = p.parse_args()
     dirs = args.programs or [os.path.join(ROOT, "examples", "programs"),
                              os.path.join(ROOT, "tests", "programs")]
-    progs = [f for d in dirs for f in sorted(glob.glob(os.path.join(d, "*.mini")))]
+    progs = evaluator.program_files(dirs)
     tmp = tempfile.mkdtemp(prefix="minivm-bench-")
     evaluator.VM = vm = evaluator._direct_binary()
     rows_out, failures = [], 0

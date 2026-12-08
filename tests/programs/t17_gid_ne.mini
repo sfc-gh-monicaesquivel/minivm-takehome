@@ -1,0 +1,18 @@
+; Each order whose status differs from 'closed', with the group number of its customer
+; (first-appearance numbering) and its amount, by order id. Covers GID and NE.
+LOAD   id, orders.o_id
+LOAD   cu, orders.o_cust
+LOAD   st, orders.o_status
+LOAD   am, orders.o_amt
+NE     m, st, 'closed'
+IDX    i, m
+GATHER id1, id, i
+GATHER cu1, cu, i
+GATHER am1, am, i
+GROUP  g, cu1
+GID    gn, g
+SORT   p, id1 ASC NF
+GATHER a, id1, p
+GATHER b, gn, p
+GATHER c, am1, p
+OUT    a, b, c

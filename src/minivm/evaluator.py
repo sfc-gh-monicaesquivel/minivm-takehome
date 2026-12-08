@@ -161,15 +161,25 @@ class Case:
         self.name, self.program, self.schema, self.data = name, program, schema, data
 
 
+def program_files(paths):
+    """.mini files from a list of directories and/or single .mini files."""
+    out = []
+    for d in paths:
+        if os.path.isfile(d):
+            out.append(d)
+        else:
+            out.extend(sorted(glob.glob(os.path.join(d, "*.mini"))))
+    return out
+
+
 def corpus(args):
     """All programs, shortest first (cheapest to optimize and to run)."""
     cases = []
-    for d in args.programs:
-        for p in sorted(glob.glob(os.path.join(d, "*.mini"))):
-            base = p[:-5]
-            schema = base + ".schema.json" if os.path.exists(base + ".schema.json") else args.schema
-            data = base + ".data.json" if os.path.exists(base + ".data.json") else args.data
-            cases.append(Case(os.path.relpath(p, ROOT), p, schema, data))
+    for p in program_files(args.programs):
+        base = p[:-5]
+        schema = base + ".schema.json" if os.path.exists(base + ".schema.json") else args.schema
+        data = base + ".data.json" if os.path.exists(base + ".data.json") else args.data
+        cases.append(Case(os.path.relpath(p, ROOT), p, schema, data))
     cases.sort(key=lambda c: (os.path.getsize(c.program), c.name))
     return cases
 
@@ -401,7 +411,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="evaluate", description=__doc__.splitlines()[0])
     p.add_argument("optimizer")
     p.add_argument("--programs", action="append",
-                   help="directory of .mini programs (default: examples/programs and tests/programs)")
+                   help="directory of .mini programs, or one .mini file; repeatable (default: examples/programs and tests/programs)")
     p.add_argument("--schema", default=os.path.join(ROOT, "examples", "schema.json"))
     p.add_argument("--data", default=os.path.join(ROOT, "examples", "data.json"))
     p.add_argument("--seeds", type=int, default=int(os.environ.get("EVAL_SEEDS", 25)),
